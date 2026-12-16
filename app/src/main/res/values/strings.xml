@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">KiwaSync</string>
+    <string name="app_tagline">Sincronización en la nube impulsada por rclone</string>
+    <string name="nav_status">Estado</string>
+    <string name="nav_remotes">Remotos</string>
+    <string name="nav_transfers">Transferencias</string>
+    <string name="nav_settings">Ajustes</string>
+</resources>

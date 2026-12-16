@@ -1,0 +1,94 @@
+stages:
+  - native_engine
+  - verify
+  - package
+
+variables:
+  RCLONE_VERSION: "v1.69.1"
+  ANDROID_COMPILE_SDK: "36"
+  ANDROID_MIN_SDK: "30"
+  ANDROID_NDK_VERSION: "28.0.13004108"
+  GOMOBILE_TARGETS: "android/arm64"
+  GRADLE_USER_HOME: "${CI_PROJECT_DIR}/.gradle"
+
+cache:
+  key: "${CI_COMMIT_REF_SLUG}-kiwasync"
+  paths:
+    - .gradle/caches/
+    - .gradle/wrapper/
+    - .go-cache/
+
+build_librclone:
+  stage: native_engine
+  image: golang:1.24-bookworm
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git unzip curl ca-certificates openjdk-21-jdk-headless binutils
+    - mkdir -p /opt/android-sdk/cmdline-tools "${CI_PROJECT_DIR}/.go-cache"
+    - export GOPATH="${CI_PROJECT_DIR}/.go-cache"
+    - export PATH="$GOPATH/bin:$PATH"
+    - curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+    - unzip -q /tmp/cmdline-tools.zip -d /opt/android-sdk/cmdline-tools
+    - mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest
+    - export ANDROID_HOME="/opt/android-sdk"
+    - export ANDROID_SDK_ROOT="/opt/android-sdk"
+    - yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+    - /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager "platforms;android-${ANDROID_COMPILE_SDK}" "ndk;${ANDROID_NDK_VERSION}"
+    - export ANDROID_NDK_HOME="/opt/android-sdk/ndk/${ANDROID_NDK_VERSION}"
+  script:
+    - chmod +x native/rclone-android/build-librclone.sh
+    - RCLONE_VERSION="${RCLONE_VERSION}" GOMOBILE_TARGETS="${GOMOBILE_TARGETS}" ANDROID_API="${ANDROID_MIN_SDK}" ./native/rclone-android/build-librclone.sh
+  artifacts:
+    name: "librclone-${RCLONE_VERSION}"
+    expire_in: 14 days
+    paths:
+      - app/libs/librclone.aar
+      - app/libs/librclone.aar.sha256
+
+test_android:
+  stage: verify
+  image: eclipse-temurin:21-jdk-jammy
+  needs:
+    - job: build_librclone
+      optional: true
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends unzip curl ca-certificates
+    - mkdir -p /opt/android-sdk/cmdline-tools
+    - curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+    - unzip -q /tmp/cmdline-tools.zip -d /opt/android-sdk/cmdline-tools
+    - mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest
+    - export ANDROID_HOME="/opt/android-sdk"
+    - export ANDROID_SDK_ROOT="/opt/android-sdk"
+    - yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+    - /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager "platforms;android-${ANDROID_COMPILE_SDK}" "build-tools;36.0.0"
+  script:
+    - chmod +x gradlew
+    - ./gradlew :app:testDebugUnitTest --no-daemon
+
+build_apk:
+  stage: package
+  image: eclipse-temurin:21-jdk-jammy
+  needs:
+    - job: build_librclone
+    - job: test_android
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends unzip curl ca-certificates
+    - mkdir -p /opt/android-sdk/cmdline-tools
+    - curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+    - unzip -q /tmp/cmdline-tools.zip -d /opt/android-sdk/cmdline-tools
+    - mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest
+    - export ANDROID_HOME="/opt/android-sdk"
+    - export ANDROID_SDK_ROOT="/opt/android-sdk"
+    - yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+    - /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager "platforms;android-${ANDROID_COMPILE_SDK}" "build-tools;36.0.0"
+  script:
+    - chmod +x gradlew
+    - ./gradlew :app:assembleDebug --no-daemon
+  artifacts:
+    name: "kiwasync-debug-${CI_COMMIT_SHORT_SHA}"
+    expire_in: 14 days
+    paths:
+      - app/build/outputs/apk/debug/*.apk

@@ -1,0 +1,6 @@
+{
+  "name": "KiwaSync",
+  "description": "Administrador nativo de almacenamiento en la nube y sincronización impulsado por rclone para Android 11+.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
