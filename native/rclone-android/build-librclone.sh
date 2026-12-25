@@ -6,7 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-VERSION_FILE="${SCRIPT_DIR}/rclone-version.env"
+VERSION_FILE="${SCRIPT_DIR}/rclone-version.properties"
 
 if [[ ! -f "${VERSION_FILE}" ]]; then
   echo "ERROR: Archivo de versión no encontrado: ${VERSION_FILE}" >&2

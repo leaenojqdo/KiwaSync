@@ -35,7 +35,7 @@ jobs:
         id: meta
         run: |
           set -euo pipefail
-          VERSION_FILE="native/rclone-android/rclone-version.env"
+          VERSION_FILE="native/rclone-android/rclone-version.properties"
           if [[ ! -f "$VERSION_FILE" ]]; then
             echo "ERROR: Falta ${VERSION_FILE}. Debe estar commiteado en main con RCLONE_VERSION, ANDROID_NDK_VERSION, ANDROID_API y GOMOBILE_TARGETS." >&2
             exit 1
@@ -45,6 +45,7 @@ jobs:
           : "${RCLONE_VERSION:?RCLONE_VERSION no definida en ${VERSION_FILE}}"
           : "${ANDROID_NDK_VERSION:?ANDROID_NDK_VERSION no definida en ${VERSION_FILE}}"
           : "${ANDROID_API:?ANDROID_API no definida en ${VERSION_FILE}}"
+          : "${GOMOBILE_TARGETS:?GOMOBILE_TARGETS no definida en ${VERSION_FILE}}"
           echo "rclone_version=${RCLONE_VERSION}" >> "$GITHUB_OUTPUT"
           echo "ndk_version=${ANDROID_NDK_VERSION}" >> "$GITHUB_OUTPUT"
           echo "android_api=${ANDROID_API}" >> "$GITHUB_OUTPUT"

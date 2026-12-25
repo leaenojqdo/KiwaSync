@@ -12,7 +12,7 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
-  val rcloneVersionFile = rootProject.file("native/rclone-android/rclone-version.env")
+  val rcloneVersionFile = rootProject.file("native/rclone-android/rclone-version.properties")
   val pinnedRcloneVersion = if (rcloneVersionFile.exists()) {
     rcloneVersionFile.readLines()
       .firstOrNull { it.startsWith("RCLONE_VERSION=") }

@@ -22,7 +22,7 @@ jobs:
         id: check
         run: |
           set -euo pipefail
-          source native/rclone-android/rclone-version.env
+          source native/rclone-android/rclone-version.properties
           CURRENT="${RCLONE_VERSION}"
           RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/rclone/rclone/releases/latest)"
           LATEST="$(echo "$RELEASE_JSON" | jq -r '.tag_name')"
@@ -50,7 +50,7 @@ jobs:
           # Actualizar solo si LATEST > CURRENT
           HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n1)"
           if [[ "$HIGHEST" == "$LATEST" ]]; then
-            sed -i "s/^RCLONE_VERSION=.*/RCLONE_VERSION=${LATEST}/" native/rclone-android/rclone-version.env
+            sed -i "s/^RCLONE_VERSION=.*/RCLONE_VERSION=${LATEST}/" native/rclone-android/rclone-version.properties
             echo "update_needed=true" >> "$GITHUB_OUTPUT"
             echo "current_version=${CURRENT}" >> "$GITHUB_OUTPUT"
             echo "latest_version=${LATEST}" >> "$GITHUB_OUTPUT"
@@ -71,5 +71,5 @@ jobs:
             - Versión anterior: `${{ steps.check.outputs.current_version }}`
             - Versión nueva: `${{ steps.check.outputs.latest_version }}`
 
-            Este PR actualiza `native/rclone-android/rclone-version.env` para que `KiwaSync Android Build` compile el nuevo `librclone.aar`, valide la alineación ELF de 16 KB y ejecute todas las pruebas antes de fusionar en `main`.
+            Este PR actualiza `native/rclone-android/rclone-version.properties` para que `KiwaSync Android Build` compile el nuevo `librclone.aar`, valide la alineación ELF de 16 KB y ejecute todas las pruebas antes de fusionar en `main`.
           delete-branch: true

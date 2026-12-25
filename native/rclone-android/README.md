@@ -1,7 +1,7 @@
 # Compilación nativa de `librclone.aar` para KiwaSync
 
 ## Fuente única de verdad
-La versión de `rclone` se centraliza en `native/rclone-android/rclone-version.env` (actualmente **`v1.76.1`**). Tanto Gradle (`BuildConfig.PINNED_RCLONE_VERSION`) como GitHub Actions leen este archivo.
+La versión y los parámetros del motor se centralizan en `native/rclone-android/rclone-version.properties` (actualmente **`v1.76.1`**). El archivo usa pares `CLAVE=VALOR` compatibles con el lector shell de CI; Gradle y ambos workflows leen esta misma fuente.
 
 ## Parche mínimo documentado (`patches/kiwasync_env.go`)
 El paquete oficial `github.com/rclone/rclone/librclone/gomobile` no expone métodos para configurar variables de entorno del proceso Go antes de llamar a `RcloneInitialize()`.
@@ -16,7 +16,7 @@ Durante la compilación, `build-librclone.sh` copia `patches/kiwasync_env.go` de
 
 ## Automatización en GitHub Actions
 * `.github/workflows/android-build.yml`: Compila `librclone.aar`, ejecuta pruebas unitarias y de Robolectric, compila el APK debug (y release si existen los secrets de firma), verifica que `libgojni.so` está incluido en el APK y publica artefactos/releases.
-* `.github/workflows/rclone-auto-update.yml`: Consulta semanalmente las releases estables de `rclone/rclone` y abre un Pull Request controlado actualizando `rclone-version.env` si aparece una versión posterior.
+* `.github/workflows/rclone-auto-update.yml`: Consulta semanalmente las releases estables de `rclone/rclone` y abre un Pull Request controlado actualizando `rclone-version.properties` si aparece una versión posterior.
 
 ## Limitación del entorno local/sandbox de generación
 El entorno de ejecución actual carece de `go`, `gomobile`, Android NDK y credenciales de push a GitHub. El código fuente Android, el script nativo y los workflows de GitHub Actions están listos para ejecutarse en el runner de GitHub o en cualquier máquina Linux/macOS con Go + NDK 28+.
