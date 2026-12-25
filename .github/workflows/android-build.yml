@@ -190,29 +190,29 @@ jobs:
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Compilar APK Debug (con librclone.aar real)
+      - name: Compilar APK optimizado (R8 + librclone.aar real)
         run: |
           set -euo pipefail
           test -s app/libs/librclone.aar
           chmod +x gradlew
-          ./gradlew :app:assembleDebug -PkiwaArm64Only=true --no-daemon
+          ./gradlew :app:assembleOptimized -PkiwaArm64Only=true --no-daemon
 
-      - name: Verificar que el APK Debug contiene libgojni.so (arm64-v8a)
+      - name: Verificar que el APK optimizado contiene libgojni.so (arm64-v8a)
         run: |
           set -euo pipefail
-          APK_PATH="$(ls app/build/outputs/apk/debug/*.apk | head -n1)"
+          APK_PATH="$(ls app/build/outputs/apk/optimized/*.apk | head -n1)"
           test -s "$APK_PATH"
           echo "Verificando contenido nativo de ${APK_PATH}..."
           unzip -l "$APK_PATH" | grep -E "lib/arm64-v8a/libgojni\.so$"
 
-      - name: Subir APK Debug
+      - name: Subir APK optimizado
         uses: actions/upload-artifact@v4
         with:
           name: kiwasync-debug-apk
           if-no-files-found: error
           retention-days: 30
           path: |
-            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/optimized/*.apk
             app/libs/librclone-meta.json
 
       - name: Comprobar si existen secrets de firma release
