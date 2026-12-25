@@ -716,13 +716,6 @@ private fun RcloneDynamicOptionField(
                         if (option.help.isNotBlank()) Text(option.help)
                         if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.labelSmall)
                         if (option.defaultStr.isNotBlank()) Text("Predeterminado: ${option.defaultStr}", style = MaterialTheme.typography.labelSmall)
-                    }
-                },
-                supportingText = {
-                    Column {
-                        if (option.help.isNotBlank()) Text(option.help)
-                        if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.labelSmall)
-                        if (option.defaultStr.isNotBlank()) Text("Predeterminado: ${option.defaultStr}", style = MaterialTheme.typography.labelSmall)
                         if (choices.isEmpty()) Text("rclone no ha proporcionado valores seleccionables para esta opción.", style = MaterialTheme.typography.labelSmall, color = p.statusWarning)
                     }
                 },
