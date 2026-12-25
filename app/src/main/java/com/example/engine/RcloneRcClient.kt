@@ -495,7 +495,10 @@ class RcloneRcClient(
             exclusive = obj.optBoolean("Exclusive", false),
             fieldName = obj.optString("FieldName").ifBlank { obj.optString("Name") },
             hiddenFromConfigurator = (obj.optInt("Hide", 0) and 2) != 0,
-            valueStr = obj.optString("ValueStr"),
+            // ValueStr is the round-trippable value. DefaultStr is display-only and may be rounded.
+            valueStr = obj.optString("ValueStr").takeIf { it.isNotEmpty() }
+                ?: obj.opt("Value")?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty()
+                    .ifEmpty { obj.opt("Default")?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty() },
             groups = obj.optString("Groups"),
             provider = obj.optString("Provider"),
             shortOpt = obj.optString("ShortOpt"),
