@@ -176,7 +176,7 @@ class LibrcloneEngine(
                         configPath = config.configFilePath,
                     )
                     logSafe("INFO", "Motor rclone inicializado: $versionStr (envShim=$hasEnvShim)")
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     val cause = e.cause ?: e
                     val msg = LogSanitizer.sanitize(cause.message ?: "Fallo al inicializar librclone")
                     logSafe("ERROR", "Error al inicializar motor: $msg")

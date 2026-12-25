@@ -8,10 +8,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 VERSION_FILE="${SCRIPT_DIR}/rclone-version.env"
 
-if [[ -f "${VERSION_FILE}" ]]; then
-  # shellcheck disable=SC1090
-  source "${VERSION_FILE}"
+if [[ ! -f "${VERSION_FILE}" ]]; then
+  echo "ERROR: Archivo de versión no encontrado: ${VERSION_FILE}" >&2
+  exit 1
 fi
+# shellcheck disable=SC1090
+source <(tr -d '\r' < "${VERSION_FILE}")
 
 RCLONE_VERSION="${RCLONE_VERSION_OVERRIDE:-${RCLONE_VERSION:?RCLONE_VERSION no definida}}"
 ANDROID_API="${ANDROID_API_OVERRIDE:-${ANDROID_API:-30}}"
@@ -96,8 +98,15 @@ echo "==> Aplicando shim mínimo documentado (kiwasync_env.go) en librclone/gomo
 cp "${PATCH_FILE}" "${WORK_DIR}/rclone/librclone/gomobile/kiwasync_env.go"
 
 echo "==> Instalando herramientas gomobile / gobind..."
-go install golang.org/x/mobile/cmd/gobind@latest
-go install golang.org/x/mobile/cmd/gomobile@latest
+MOBILE_VER="$(grep -E 'golang\.org/x/mobile[[:space:]]+v' "${WORK_DIR}/rclone/go.mod" | head -n1 | awk '{print $2}' || true)"
+if [[ -n "${MOBILE_VER}" ]]; then
+  echo "    Alineando gomobile/gobind con go.mod de rclone: ${MOBILE_VER}"
+  go install "golang.org/x/mobile/cmd/gobind@${MOBILE_VER}"
+  go install "golang.org/x/mobile/cmd/gomobile@${MOBILE_VER}"
+else
+  go install golang.org/x/mobile/cmd/gobind@latest
+  go install golang.org/x/mobile/cmd/gomobile@latest
+fi
 export PATH="$(go env GOPATH)/bin:${PATH}"
 
 gomobile init
@@ -107,7 +116,7 @@ pushd "${WORK_DIR}/rclone" >/dev/null
 # CGO_ENABLED=1 es obligatorio en Android para usar el resolver DNS de Bionic (sin /etc/resolv.conf).
 # -Wl,-z,max-page-size=16384 garantiza alineación ELF de 16 KB (Android 15+ / Google Play).
 export CGO_ENABLED=1
-export CGO_LDFLAGS="-O2 -s -w -Wl,-z,max-page-size=16384"
+export CGO_LDFLAGS="-O2 -Wl,-z,max-page-size=16384"
 
 echo "==> Compilando librclone.aar con gomobile bind..."
 gomobile bind -v \
@@ -145,7 +154,11 @@ for so_file in "${WORK_DIR}"/verify/jni/*/libgojni.so; do
   while IFS= read -r line; do
     [[ -z "${line}" ]] && continue
     ALIGN_HEX="$(echo "${line}" | awk '{print $NF}')"
-    if [[ "${ALIGN_HEX}" != "0x4000" && "${ALIGN_HEX}" != "0x10000" ]]; then
+    if [[ ! "${ALIGN_HEX}" =~ ^0x[0-9a-fA-F]+$ ]]; then
+      echo "ERROR: No se pudo parsear Align ELF en ${so_file}: ${line}" >&2
+      exit 1
+    fi
+    if (( 16#${ALIGN_HEX#0x} < 0x4000 )); then
       echo "ERROR: Segmento LOAD en ${so_file} no alineado a >=16 KB (Align=${ALIGN_HEX})" >&2
       exit 1
     fi

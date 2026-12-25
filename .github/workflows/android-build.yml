@@ -35,7 +35,16 @@ jobs:
         id: meta
         run: |
           set -euo pipefail
-          source native/rclone-android/rclone-version.env
+          VERSION_FILE="native/rclone-android/rclone-version.env"
+          if [[ ! -f "$VERSION_FILE" ]]; then
+            echo "ERROR: Falta ${VERSION_FILE}. Debe estar commiteado en main con RCLONE_VERSION, ANDROID_NDK_VERSION, ANDROID_API y GOMOBILE_TARGETS." >&2
+            exit 1
+          fi
+          # shellcheck disable=SC1090
+          source <(tr -d '\r' < "$VERSION_FILE")
+          : "${RCLONE_VERSION:?RCLONE_VERSION no definida en ${VERSION_FILE}}"
+          : "${ANDROID_NDK_VERSION:?ANDROID_NDK_VERSION no definida en ${VERSION_FILE}}"
+          : "${ANDROID_API:?ANDROID_API no definida en ${VERSION_FILE}}"
           echo "rclone_version=${RCLONE_VERSION}" >> "$GITHUB_OUTPUT"
           echo "ndk_version=${ANDROID_NDK_VERSION}" >> "$GITHUB_OUTPUT"
           echo "android_api=${ANDROID_API}" >> "$GITHUB_OUTPUT"
@@ -45,9 +54,10 @@ jobs:
             echo "ERROR: No se pudo determinar la versión de Go desde ${GO_MOD_URL}" >&2
             exit 1
           fi
-          # Extraer major.minor para permitir la última revisión parcheada compatible
+          # Extraer major.minor para instalar la última revisión parcheada compatible
           REQ_GO_MM="$(echo "$REQ_GO" | awk -F. '{print $1 "." $2}')"
           echo "go_version=${REQ_GO_MM}" >> "$GITHUB_OUTPUT"
+          echo "go_exact=${REQ_GO}" >> "$GITHUB_OUTPUT"
           echo "rclone=${RCLONE_VERSION} requiere go >= ${REQ_GO} (instalando serie ${REQ_GO_MM}.x)"
 
       - name: Configurar JDK 21 (para javap y gomobile)
@@ -59,8 +69,8 @@ jobs:
       - name: Configurar Go compatible con rclone go.mod
         uses: actions/setup-go@v5
         with:
-          go-version: ">=${{ steps.meta.outputs.go_version }}"
-          cache: true
+          go-version: "${{ steps.meta.outputs.go_version }}"
+          cache: false
 
       - name: Cache de módulos Go y build cache
         uses: actions/cache@v4

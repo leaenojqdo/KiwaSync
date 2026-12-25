@@ -34,8 +34,10 @@ class ExampleRobolectricTest {
     fun mainFlow_navigatesAllFourRealTabsAndSwitchesThemeControls() {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("KiwaSync").assertIsDisplayed()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("AAR no incluido"))
-        composeRule.onNodeWithText("AAR no incluido").assertIsDisplayed()
+        val hasAar = runCatching { Class.forName("org.rclone.gomobile.Gomobile") }.isSuccess
+        val expectedBadge = if (hasAar) "Listo para iniciar" else "AAR no incluido"
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText(expectedBadge))
+        composeRule.onNodeWithText(expectedBadge).assertIsDisplayed()
 
         // Navigate to Remotes tab
         composeRule.onNodeWithTag("nav_tab_remotes").performClick()
