@@ -191,10 +191,11 @@ class RemotesViewModel(
             it.copy(
                 wizard = it.wizard.copy(
                     selectedProvider = provider,
-                    // Seed the form with the defaults reported by this exact rclone backend.
+                    // ValueStr is the exact value rclone says can be sent back.
+                    // DefaultStr is only for display (sizes may be rounded).
                     fieldValues = provider.options
-                        .filter { it.defaultStr.isNotEmpty() }
-                        .associate { it.name to it.defaultStr },
+                        .filter { it.valueStr.isNotEmpty() }
+                        .associate { it.name to it.valueStr },
                     pendingStateToken = "",
                     pendingOption = null,
                     oauthUrlDetected = null,
@@ -228,6 +229,26 @@ class RemotesViewModel(
         val provider = w.selectedProvider
         if (!w.isEditing && provider == null) {
             _uiState.update { it.copy(wizard = w.copy(error = "Selecciona un proveedor de rclone.")) }
+            return
+        }
+        val missingRequired = provider?.options?.firstOrNull { option ->
+            option.required &&
+                option.defaultJson.isNullOrBlank() &&
+                w.fieldValues[option.name].isNullOrBlank() &&
+                (!option.advanced || w.showAdvanced)
+        }
+        if (w.pendingStateToken.isEmpty() && missingRequired != null) {
+            _uiState.update {
+                it.copy(wizard = w.copy(error = "Falta el campo obligatorio: ${missingRequired.name}"))
+            }
+            return
+        }
+        if (w.pendingStateToken.isNotEmpty() &&
+            w.pendingOption?.required == true &&
+            w.pendingOption?.defaultJson.isNullOrBlank() &&
+            w.pendingAnswer.isBlank()
+        ) {
+            _uiState.update { it.copy(wizard = w.copy(error = "Debes responder: ${w.pendingOption?.name}")) }
             return
         }
 
@@ -272,7 +293,8 @@ class RemotesViewModel(
                                     isSubmitting = false,
                                     pendingStateToken = resp.state,
                                     pendingOption = resp.option,
-                                    pendingAnswer = resp.option.defaultStr,
+                                    pendingAnswer = resp.option.valueStr
+                                        .ifEmpty { resp.option.defaultJson?.takeIf { it != "null" }.orEmpty() },
                                     oauthUrlDetected = urlMatch,
                                 ),
                             )
