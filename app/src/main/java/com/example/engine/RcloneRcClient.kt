@@ -13,6 +13,13 @@ data class RcloneVersionInfo(
 )
 
 @Immutable
+data class RcloneProviderExample(
+    val value: String,
+    val help: String,
+    val provider: String = "",
+)
+
+@Immutable
 data class RcloneProviderOption(
     val name: String,
     val help: String,
@@ -25,6 +32,21 @@ data class RcloneProviderOption(
     val exclusive: Boolean = false,
     val fieldName: String = name,
     val hiddenFromConfigurator: Boolean = false,
+    val valueStr: String = "",
+    val groups: String = "",
+    val provider: String = "",
+    val shortOpt: String = "",
+    val noPrefix: Boolean = false,
+    val sensitive: Boolean = false,
+    val global: Boolean = false,
+    val executable: Boolean = false,
+    val isPath: Boolean = false,
+    val written: Boolean = false,
+    val hideMask: Int = 0,
+    val defaultJson: String? = null,
+    val valueJson: String? = null,
+    val detailedExamples: List<RcloneProviderExample> = emptyList(),
+    val rawJson: String = "",
 )
 
 @Immutable
@@ -34,6 +56,12 @@ data class RcloneProvider(
     val description: String,
     val options: List<RcloneProviderOption>,
     val hiddenFromConfigurator: Boolean = false,
+    val hideMask: Int = 0,
+    val aliases: List<String> = emptyList(),
+    val commandHelpJson: String = "",
+    val metadataInfoJson: String? = null,
+    val overviewJson: String = "",
+    val rawJson: String = "",
 )
 
 @Immutable
@@ -135,6 +163,12 @@ class RcloneRcClient(
                             prefix = p.optString("Prefix"),
                             description = p.optString("Description"),
                             options = opts,
+                            hideMask = p.optInt("Hide", 0),
+                            aliases = p.optJSONArray("Aliases").toStringList(),
+                            commandHelpJson = p.optJSONArray("CommandHelp")?.toString().orEmpty(),
+                            metadataInfoJson = p.opt("MetadataInfo")?.takeUnless { it == JSONObject.NULL }?.toString(),
+                            overviewJson = p.optJSONObject("Overview")?.toString().orEmpty(),
+                            rawJson = p.toString(),
                         ),
                     )
                 }
@@ -436,12 +470,19 @@ class RcloneRcClient(
 
     private fun parseOption(obj: JSONObject): RcloneProviderOption {
         val exArr = obj.optJSONArray("Examples") ?: JSONArray()
-        val examples = buildList(exArr.length()) {
+        val detailedExamples = buildList(exArr.length()) {
             for (i in 0 until exArr.length()) {
                 val ex = exArr.getJSONObject(i)
-                add(ex.optString("Value") to ex.optString("Help"))
+                add(
+                    RcloneProviderExample(
+                        value = ex.optString("Value"),
+                        help = ex.optString("Help"),
+                        provider = ex.optString("Provider"),
+                    ),
+                )
             }
         }
+        val examples = detailedExamples.map { it.value to it.help }
         return RcloneProviderOption(
             name = obj.optString("Name"),
             help = obj.optString("Help"),
@@ -454,6 +495,24 @@ class RcloneRcClient(
             exclusive = obj.optBoolean("Exclusive", false),
             fieldName = obj.optString("FieldName").ifBlank { obj.optString("Name") },
             hiddenFromConfigurator = (obj.optInt("Hide", 0) and 2) != 0,
+            // ValueStr is the round-trippable value. DefaultStr is display-only and may be rounded.
+            valueStr = obj.optString("ValueStr").takeIf { it.isNotEmpty() }
+                ?: obj.opt("Value")?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty()
+                    .ifEmpty { obj.opt("Default")?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty() },
+            groups = obj.optString("Groups"),
+            provider = obj.optString("Provider"),
+            shortOpt = obj.optString("ShortOpt"),
+            noPrefix = obj.optBoolean("NoPrefix", false),
+            sensitive = obj.optBoolean("Sensitive", false),
+            global = obj.optBoolean("Global", false),
+            executable = obj.optBoolean("Exec", false),
+            isPath = obj.optBoolean("IsPath", false),
+            written = obj.optBoolean("Written", false),
+            hideMask = obj.optInt("Hide", 0),
+            defaultJson = obj.opt("Default")?.takeUnless { it == JSONObject.NULL }?.toString(),
+            valueJson = obj.opt("Value")?.takeUnless { it == JSONObject.NULL }?.toString(),
+            detailedExamples = detailedExamples,
+            rawJson = obj.toString(),
         )
     }
 
@@ -489,6 +548,13 @@ class RcloneRcClient(
         while (keys.hasNext()) {
             val k = keys.next()
             put(k, obj.opt(k)?.toString().orEmpty())
+        }
+    }
+
+    private fun JSONArray?.toStringList(): List<String> {
+        val array = this ?: return emptyList()
+        return buildList(array.length()) {
+            for (index in 0 until array.length()) add(array.optString(index))
         }
     }
 

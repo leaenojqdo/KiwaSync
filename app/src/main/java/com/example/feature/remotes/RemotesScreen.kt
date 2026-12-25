@@ -61,6 +61,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.ui.FormatUtils
@@ -613,6 +615,9 @@ private fun RemoteWizardDialog(
                                 ) {
                                     Text(prov.name, style = MaterialTheme.typography.titleMedium, color = p.primary)
                                     Text(prov.description, style = MaterialTheme.typography.bodySmall, color = p.textSecondary, maxLines = 2)
+                                    if (prov.aliases.isNotEmpty()) {
+                                        Text("Alias: ${prov.aliases.joinToString(", ")}", style = MaterialTheme.typography.labelSmall, color = p.textMuted)
+                                    }
                                 }
                             }
                         }
@@ -634,6 +639,7 @@ private fun RemoteWizardDialog(
                                 option = opt,
                                 value = wizard.fieldValues[opt.name].orEmpty(),
                                 onValueChange = { onFieldChange(opt.name, it) },
+                                providerName = prov.name,
                             )
                         }
                     }
@@ -661,11 +667,42 @@ private fun RcloneDynamicOptionField(
     option: com.example.engine.RcloneProviderOption,
     value: String,
     onValueChange: (String) -> Unit,
+    providerName: String = "",
 ) {
     val p = KiwaTheme.palette
-    val choices = option.examples
-    if (option.exclusive && choices.isNotEmpty()) {
-        var expanded by remember(option.name) { mutableStateOf(false) }
+    val choices = if (option.detailedExamples.isEmpty()) {
+        option.examples
+    } else {
+        option.detailedExamples.filter { example ->
+            val filter = example.provider.trim()
+            when {
+                filter.isBlank() || providerName.isBlank() -> true
+                filter.startsWith("!") -> filter.drop(1).split(',').none {
+                    it.trim().equals(providerName, ignoreCase = true)
+                }
+                else -> filter.split(',').any {
+                    it.trim().equals(providerName, ignoreCase = true)
+                }
+            }
+        }.map { it.value to it.help }
+    }
+    val label = buildString {
+        append(option.name)
+        if (option.required) append(" *")
+    }
+    val metadata = buildList {
+        add("Tipo: ${option.type}")
+        if (option.groups.isNotBlank()) add("Grupo: ${option.groups}")
+        if (option.fieldName.isNotBlank() && option.fieldName != option.name) add("Campo RC: ${option.fieldName}")
+        if (option.shortOpt.isNotBlank()) add("Atajo: ${option.shortOpt}")
+        if (option.isPath) add("Es una ruta del sistema")
+        if (option.executable) add("rclone puede ejecutar el valor como programa")
+        if (option.global) add("Opción global")
+        if (option.written) add("rclone puede actualizar este valor")
+    }.joinToString(" · ")
+
+    if (option.exclusive) {
+        var expanded by remember(option.name, providerName) { mutableStateOf(false) }
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = choices.firstOrNull { it.first == value }?.let { choice ->
@@ -673,10 +710,17 @@ private fun RcloneDynamicOptionField(
                 } ?: value,
                 onValueChange = {},
                 readOnly = true,
-                label = { Text(if (option.required) "${option.name} *" else option.name) },
-                supportingText = { Text(option.help, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+                label = { Text(label) },
+                supportingText = {
+                    Column {
+                        if (option.help.isNotBlank()) Text(option.help)
+                        if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.labelSmall)
+                        if (option.defaultStr.isNotBlank()) Text("Predeterminado: ${option.defaultStr}", style = MaterialTheme.typography.labelSmall)
+                        if (choices.isEmpty()) Text("rclone no ha proporcionado valores seleccionables para esta opción.", style = MaterialTheme.typography.labelSmall, color = p.statusWarning)
+                    }
+                },
                 trailingIcon = {
-                    IconButton(onClick = { expanded = true }) {
+                    IconButton(onClick = { expanded = true }, enabled = choices.isNotEmpty()) {
                         Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Mostrar opciones")
                     }
                 },
@@ -687,6 +731,15 @@ private fun RcloneDynamicOptionField(
                 onDismissRequest = { expanded = false },
                 modifier = Modifier.fillMaxWidth(0.92f),
             ) {
+                if (!option.required && option.defaultJson.isNullOrBlank()) {
+                    DropdownMenuItem(
+                        text = { Text("Vacío") },
+                        onClick = {
+                            onValueChange("")
+                            expanded = false
+                        },
+                    )
+                }
                 choices.forEach { (choiceValue, help) ->
                     DropdownMenuItem(
                         text = {
@@ -704,15 +757,17 @@ private fun RcloneDynamicOptionField(
             }
         }
     } else if (option.type.equals("bool", ignoreCase = true)) {
-        val checked = value.ifBlank { option.defaultStr }.equals("true", ignoreCase = true)
+        val checked = (value.ifBlank { option.valueStr }).equals("true", ignoreCase = true)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(if (option.required) "${option.name} *" else option.name, color = p.textPrimary)
-                Text(option.help, style = MaterialTheme.typography.bodySmall, color = p.textSecondary)
+                Text(label, color = p.textPrimary)
+                if (option.help.isNotBlank()) Text(option.help, style = MaterialTheme.typography.bodySmall, color = p.textSecondary)
+                if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.labelSmall, color = p.textMuted)
+                if (option.defaultStr.isNotBlank()) Text("Predeterminado: ${option.defaultStr}", style = MaterialTheme.typography.labelSmall, color = p.textMuted)
             }
             Switch(
                 checked = checked,
@@ -720,26 +775,43 @@ private fun RcloneDynamicOptionField(
             )
         }
     } else {
+        val normalizedType = option.type.lowercase()
+        val keyboardType = when (normalizedType) {
+            "int", "int64", "uint", "uint64", "integer" -> KeyboardType.Number
+            "float64", "float32", "number" -> KeyboardType.Decimal
+            else -> KeyboardType.Text
+        }
+        val isArray = normalizedType == "stringarray" || normalizedType == "string_array"
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
-            label = { Text(if (option.required) "${option.name} *" else option.name) },
+            label = { Text(label) },
+            placeholder = if (option.defaultStr.isNotBlank()) {
+                { Text("Predeterminado: ${option.defaultStr}") }
+            } else null,
             supportingText = {
                 Column {
-                    Text(option.help, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (option.help.isNotBlank()) Text(option.help)
+                    if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.labelSmall, color = p.textMuted)
                     if (choices.isNotEmpty()) {
                         Text(
                             "Ejemplos: " + choices.joinToString(", ") { it.first },
                             style = MaterialTheme.typography.labelSmall,
                             color = p.textSecondary,
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (isArray) Text("Lista: introduce los valores separados por comas.", style = MaterialTheme.typography.labelSmall)
+                    if (option.isPath) Text("Introduce la ruta que rclone debe utilizar; el selector SAF no equivale a una ruta POSIX.", style = MaterialTheme.typography.labelSmall)
+                    if (option.executable) Text("Aviso: este campo puede indicar un ejecutable externo.", style = MaterialTheme.typography.labelSmall, color = p.statusWarning)
                 }
             },
-            visualTransformation = if (option.isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-            singleLine = true,
+            visualTransformation = if (option.isPassword || option.sensitive) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            singleLine = !isArray,
+            minLines = if (isArray) 2 else 1,
+            maxLines = if (isArray) 4 else 1,
             modifier = Modifier.fillMaxWidth(),
         )
     }
