@@ -5,3 +5,9 @@
 -keep class go.** { *; }
 -dontwarn org.rclone.gomobile.**
 -dontwarn go.**
+
+# OkHttp detects these optional TLS providers reflectively. They are not bundled
+# because Android supplies its platform TLS implementation; absence is intentional.
+-dontwarn org.bouncycastle.jsse.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
