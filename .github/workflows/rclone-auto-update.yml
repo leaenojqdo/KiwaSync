@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           source native/rclone-android/rclone-version.properties
           CURRENT="${RCLONE_VERSION}"
-          RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/rclone/rclone/releases/latest)"
+          RELEASE_JSON="$(curl --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 -fsSL https://api.github.com/repos/rclone/rclone/releases/latest)"
           LATEST="$(echo "$RELEASE_JSON" | jq -r '.tag_name')"
           IS_PRERELEASE="$(echo "$RELEASE_JSON" | jq -r '.prerelease')"
           IS_DRAFT="$(echo "$RELEASE_JSON" | jq -r '.draft')"

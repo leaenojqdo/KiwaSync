@@ -50,7 +50,7 @@ jobs:
           echo "ndk_version=${ANDROID_NDK_VERSION}" >> "$GITHUB_OUTPUT"
           echo "android_api=${ANDROID_API}" >> "$GITHUB_OUTPUT"
           GO_MOD_URL="https://raw.githubusercontent.com/rclone/rclone/${RCLONE_VERSION}/go.mod"
-          REQ_GO="$(curl -fsSL "$GO_MOD_URL" | grep -E '^go [0-9]+\.[0-9]+' | head -n1 | awk '{print $2}')"
+          REQ_GO="$(curl --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 60 -fsSL "$GO_MOD_URL" | grep -E '^go [0-9]+\.[0-9]+' | head -n1 | awk '{print $2}')"
           if [[ -z "$REQ_GO" ]]; then
             echo "ERROR: No se pudo determinar la versión de Go desde ${GO_MOD_URL}" >&2
             exit 1
