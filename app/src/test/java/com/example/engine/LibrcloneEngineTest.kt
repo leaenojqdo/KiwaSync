@@ -45,6 +45,9 @@ class LibrcloneEngineTest {
             assertNotNull(clazz.getMethod("rcloneSetConfigPath", String::class.java))
             assertNotNull(clazz.getMethod("rcloneSetConfigPassword", String::class.java))
             assertNotNull(clazz.getMethod("rcloneClearConfigPassword"))
+            assertNotNull(clazz.getMethod("rcloneDecryptConfigBytes", ByteArray::class.java, String::class.java))
+            assertNotNull(clazz.getMethod("rcloneEncryptConfigBytes", ByteArray::class.java, String::class.java))
+            assertNotNull(clazz.getMethod("rcloneValidateConfigBytes", ByteArray::class.java))
 
             val resultClass = Class.forName("org.rclone.gomobile.RcloneRPCResult")
             assertNotNull(resultClass.getMethod("getStatus"))

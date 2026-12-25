@@ -288,14 +288,17 @@ fun RemotesScreen(
                                 icon = Icons.Outlined.FolderOpen,
                                 onClick = { viewModel.openBrowser(remote.name) },
                                 primary = true,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(0.95f),
                             )
+                            val isTesting = state.testingRemote == remote.name
                             KiwaTactileButton(
-                                label = "Probar",
+                                label = if (isTesting) "Probando…" else "Probar conexión",
                                 icon = Icons.Outlined.Speed,
                                 onClick = { viewModel.testRemoteConnection(remote.name) },
+                                enabled = !isTesting,
                                 primary = false,
-                                modifier = Modifier.weight(0.9f),
+                                testTag = "test_remote_button_${remote.name}",
+                                modifier = Modifier.weight(1.15f),
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))

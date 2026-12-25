@@ -266,6 +266,7 @@ fun StatusScreen(
                                     ConfigEncryptionStatus.EMPTY -> "Vacío (sin secretos)"
                                     ConfigEncryptionStatus.ENCRYPTED_BY_RCLONE -> "Cifrado por rclone"
                                     ConfigEncryptionStatus.PLAINTEXT_WARNING -> "ATENCIÓN: Texto plano detectado"
+                                    ConfigEncryptionStatus.UNSUPPORTED_ENCRYPTED -> "Cifrado no compatible"
                                 }
                                 KiwaKeyValueRow("Estado rclone.conf", encLabel, monoValue = true)
                                 Spacer(modifier = Modifier.height(6.dp))

@@ -183,7 +183,10 @@ for required in \
   "rcloneSetConfigPassword(java.lang.String)" \
   "rcloneClearConfigPassword()" \
   "rcloneSetEnv(java.lang.String, java.lang.String)" \
-  "rcloneUnsetEnv(java.lang.String)"; do
+  "rcloneUnsetEnv(java.lang.String)" \
+  "rcloneDecryptConfigBytes(byte[], java.lang.String)" \
+  "rcloneEncryptConfigBytes(byte[], java.lang.String)" \
+  "rcloneValidateConfigBytes(byte[])"; do
   if ! echo "${GOMOBILE_SIGS}" | grep -Fq "${required}"; then
     echo "ERROR: Falta método requerido en org.rclone.gomobile.Gomobile: ${required}" >&2
     exit 1

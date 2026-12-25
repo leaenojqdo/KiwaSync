@@ -49,7 +49,7 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Liberar espacio y traspasos").assertIsDisplayed()
 
-        // Navigate to Settings tab and toggle themes
+        // Navigate to Settings tab and toggle themes + verify separated config/backup controls
         composeRule.onNodeWithTag("nav_tab_settings").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_option_dark").assertIsDisplayed().performClick()
@@ -57,6 +57,11 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("theme_option_light").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_option_system").assertIsDisplayed()
+
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Seguridad y bóveda cifrada"))
+        composeRule.onNodeWithText("Importar configuración de rclone").assertExists()
+        composeRule.onNodeWithText("Exportar configuración de rclone").assertExists()
+        composeRule.onNodeWithText("Respaldo cifrado de KiwaSync").assertExists()
 
         // Return to Status tab
         composeRule.onNodeWithTag("nav_tab_status").performClick()

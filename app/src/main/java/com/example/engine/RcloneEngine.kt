@@ -68,6 +68,7 @@ interface RcloneEngine {
     val status: StateFlow<EngineStatus>
     suspend fun probeAvailability(): EngineStatus
     suspend fun initializeOnce(config: EngineInitConfig): EngineStatus
+    suspend fun reloadConfig(config: EngineInitConfig): EngineStatus = initializeOnce(config)
     suspend fun callRpc(method: String, inputJson: String = "{}"): Result<RcCallResult>
     suspend fun shutdown()
 }
@@ -180,6 +181,87 @@ class LibrcloneEngine(
                     val cause = e.cause ?: e
                     val msg = LogSanitizer.sanitize(cause.message ?: "Fallo al inicializar librclone")
                     logSafe("ERROR", "Error al inicializar motor: $msg")
+                    _status.value = EngineStatus.Error(msg)
+                } finally {
+                    config.clearPassphrase()
+                }
+                _status.value
+            }
+        }
+
+    override suspend fun reloadConfig(config: EngineInitConfig): EngineStatus =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (!resolveBridgeLocked()) {
+                    config.clearPassphrase()
+                    return@withLock _status.value
+                }
+                val hasEnvShim = setConfigPathMethod != null && setEnvMethod != null
+                try {
+                    if (hasEnvShim) {
+                        setConfigPathMethod?.invoke(null, config.configFilePath)
+                        val passChars = config.configPassphrase
+                        if (passChars != null && passChars.isNotEmpty()) {
+                            setConfigPasswordMethod?.invoke(null, String(passChars))
+                        } else {
+                            clearConfigPasswordMethod?.invoke(null)
+                        }
+                    }
+
+                    if (!initializedOnce) {
+                        if (hasEnvShim) {
+                            val configDir = java.io.File(config.configFilePath).parentFile?.absolutePath ?: config.tempDirPath
+                            setEnvMethod?.invoke(null, "TMPDIR", config.tempDirPath)
+                            setEnvMethod?.invoke(null, "RCLONE_TEMP_DIR", config.tempDirPath)
+                            setEnvMethod?.invoke(null, "RCLONE_CACHE_DIR", config.cacheDirPath)
+                            setEnvMethod?.invoke(null, "HOME", configDir)
+                            setEnvMethod?.invoke(null, "XDG_CONFIG_HOME", configDir)
+                            setEnvMethod?.invoke(null, "XDG_CACHE_HOME", config.cacheDirPath)
+                            setEnvMethod?.invoke(null, "RCLONE_ASK_PASSWORD", "false")
+                            setEnvMethod?.invoke(null, "GOMEMLIMIT", "${config.goMemLimitMb.coerceAtLeast(128)}MiB")
+                        }
+                        initMethod?.invoke(null)
+                    }
+
+                    val setPathPayload = JSONObject().put("path", config.configFilePath).toString()
+                    val setPathRes = invokeRpcLocked("config/setpath", setPathPayload)
+                    if (!setPathRes.isSuccess) {
+                        logSafe("WARN", "config/setpath respondió HTTP ${setPathRes.status}: ${setPathRes.extractErrorMessage()}")
+                    }
+
+                    val passChars = config.configPassphrase
+                    if (passChars != null && passChars.isNotEmpty()) {
+                        val unlockPayload = JSONObject()
+                            .put("configPassword", String(passChars))
+                            .toString()
+                        val unlockRes = invokeRpcLocked("config/unlock", unlockPayload)
+                        if (!unlockRes.isSuccess) {
+                            logSafe("WARN", "config/unlock respondió HTTP ${unlockRes.status}: ${unlockRes.extractErrorMessage()}")
+                        }
+                    }
+
+                    val versionRes = invokeRpcLocked("core/version", "{}")
+                    if (!versionRes.isSuccess) {
+                        val errMsg = "core/version respondió HTTP ${versionRes.status}: ${versionRes.extractErrorMessage()}"
+                        logSafe("ERROR", errMsg)
+                        _status.value = EngineStatus.Error(errMsg)
+                        return@withLock _status.value
+                    }
+                    val versionStr = runCatching {
+                        JSONObject(versionRes.outputJson).optString("version", versionRes.outputJson)
+                    }.getOrDefault(versionRes.outputJson)
+
+                    initializedOnce = true
+                    _status.value = EngineStatus.Ready(
+                        rcloneVersion = versionStr,
+                        hasEnvShim = hasEnvShim,
+                        configPath = config.configFilePath,
+                    )
+                    logSafe("INFO", "Configuración de rclone recargada: $versionStr")
+                } catch (e: Throwable) {
+                    val cause = e.cause ?: e
+                    val msg = LogSanitizer.sanitize(cause.message ?: "Fallo al recargar configuración en librclone")
+                    logSafe("ERROR", "Error al recargar motor: $msg")
                     _status.value = EngineStatus.Error(msg)
                 } finally {
                     config.clearPassphrase()

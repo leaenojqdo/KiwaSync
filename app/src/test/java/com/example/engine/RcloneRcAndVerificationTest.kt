@@ -189,4 +189,38 @@ class RcloneRcAndVerificationTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun rcClient_detectsRemotesAfterReloadAndTestsConnectivity() = runTest {
+        val fake = FakeRcloneEngine { method, _ ->
+            when (method) {
+                "config/listremotes" -> RcCallResult(200, """{"remotes":["gdrive_personal","nas_local"]}""")
+                "config/dump" -> RcCallResult(
+                    200,
+                    """{"gdrive_personal":{"type":"drive"},"nas_local":{"type":"sftp"}}""",
+                )
+                "operations/fsinfo" -> RcCallResult(
+                    200,
+                    """{"Name":"gdrive_personal","Root":"","Hashes":["md5"],"Features":{"About":true}}""",
+                )
+                "operations/list" -> RcCallResult(
+                    200,
+                    """{"list":[{"Path":"Fotos","Name":"Fotos","Size":0,"MimeType":"inode/directory","ModTime":"","IsDir":true}]}""",
+                )
+                else -> RcCallResult(404, """{"error":"unexpected $method"}""")
+            }
+        }
+        val client = RcloneRcClient(fake)
+        val remotes = client.listRemotes().getOrThrow()
+        val dump = client.dumpConfig().getOrThrow()
+        assertEquals(listOf("gdrive_personal", "nas_local"), remotes)
+        assertEquals("drive", dump["gdrive_personal"]?.get("type"))
+        assertEquals("sftp", dump["nas_local"]?.get("type"))
+
+        val info = client.fsInfo("gdrive_personal").getOrThrow()
+        val rootEntries = client.list("gdrive_personal", "", recursive = false, showHash = false).getOrThrow()
+        assertEquals(listOf("md5"), info.hashes)
+        assertEquals(1, rootEntries.size)
+        assertEquals("Fotos", rootEntries.first().name)
+    }
 }

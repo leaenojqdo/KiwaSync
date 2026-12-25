@@ -66,6 +66,7 @@ data class RemotesUiState(
     val remotes: List<RemoteSummary> = emptyList(),
     val providers: List<RcloneProvider> = emptyList(),
     val providerFilter: String = "",
+    val testingRemote: String? = null,
     val isLoading: Boolean = false,
     val message: String? = null,
     val error: String? = null,
@@ -85,6 +86,15 @@ class RemotesViewModel(
         viewModelScope.launch {
             container.rcloneEngine.status.collect { eng ->
                 _uiState.update { it.copy(engineStatus = eng) }
+            }
+        }
+        viewModelScope.launch {
+            var lastSeen = container.configRevision.value
+            container.configRevision.collect { rev ->
+                if (rev != lastSeen) {
+                    lastSeen = rev
+                    refreshRemotesAndProviders()
+                }
             }
         }
         refreshRemotesAndProviders()
@@ -302,8 +312,53 @@ class RemotesViewModel(
 
     fun testRemoteConnection(name: String) {
         viewModelScope.launch {
+            _uiState.update { it.copy(testingRemote = name, error = null) }
+            val eng = container.ensureEngineReady()
+            if (eng !is EngineStatus.Ready) {
+                val msg = when (eng) {
+                    is EngineStatus.NotBundled -> "Error: librclone.aar no está incluido en esta compilación."
+                    is EngineStatus.Error -> "Error: ${LogSanitizer.sanitize(eng.message)}"
+                    else -> "Error: motor rclone no listo."
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        testingRemote = null,
+                        remotes = state.remotes.map { r -> if (r.name == name) r.copy(testStatus = msg) else r },
+                    )
+                }
+                return@launch
+            }
+
+            // Use real rclone RC operations: fsInfo (backend metadata) + list root (actual network/auth probe)
             val infoRes = container.rcClient.fsInfo(name)
-            val aboutRes = container.rcClient.about(name)
+            val listRes = if (infoRes.isSuccess) {
+                container.rcClient.list(name, remotePath = "", recursive = false, showHash = false)
+            } else {
+                Result.failure(infoRes.exceptionOrNull() ?: IllegalStateException("fsinfo falló"))
+            }
+            val aboutRes = if (listRes.isSuccess) {
+                container.rcClient.about(name)
+            } else {
+                Result.failure(IllegalStateException("about omitido"))
+            }
+
+            val statusMessage = when {
+                infoRes.isFailure -> "Error: ${LogSanitizer.sanitize(infoRes.exceptionOrNull()?.message ?: "no se pudo consultar fsinfo")}"
+                listRes.isFailure -> "Error de conexión/autenticación: ${LogSanitizer.sanitize(listRes.exceptionOrNull()?.message ?: "fallo al listar raíz")}"
+                else -> {
+                    val info = infoRes.getOrThrow()
+                    val count = listRes.getOrThrow().size
+                    val hashes = if (info.hashes.isEmpty()) "sin hashes" else info.hashes.joinToString(",")
+                    "Conexión OK · $count elementos en raíz · hashes: $hashes"
+                }
+            }
+
+            container.appendLog(
+                level = if (statusMessage.startsWith("Error")) "WARN" else "INFO",
+                tag = "Remotes",
+                message = "Prueba conexión '$name': $statusMessage",
+            )
+
             _uiState.update { state ->
                 val updated = state.remotes.map { r ->
                     if (r.name != name) {
@@ -312,17 +367,11 @@ class RemotesViewModel(
                         r.copy(
                             fsInfo = infoRes.getOrNull(),
                             quota = aboutRes.getOrNull(),
-                            testStatus = infoRes.fold(
-                                onSuccess = { info ->
-                                    val hashes = if (info.hashes.isEmpty()) "sin hashes" else info.hashes.joinToString(",")
-                                    "Conectado · hashes: $hashes"
-                                },
-                                onFailure = { err -> "Error: ${LogSanitizer.sanitize(err.message ?: "fallo")}" },
-                            ),
+                            testStatus = statusMessage,
                         )
                     }
                 }
-                state.copy(remotes = updated)
+                state.copy(testingRemote = null, remotes = updated)
             }
         }
     }

@@ -125,16 +125,22 @@ class SecurityLayerTest {
             val vault = ConfigVault(rootDir = tempRoot, cipher = cipher)
             assertTrue(vault.initializeOrUnlock() is VaultState.Unlocked)
 
-            // Export/import encrypted backup round-trip
+            // Export/import encrypted backup round-trip (passphrase buffers are zeroed by vault)
             val sampleConfig = "[box]\ntype = box\nclient_id = demo\n".toByteArray(Charsets.UTF_8)
             val pass = "StrongBackup#2026".toCharArray()
-            val backupBlob = vault.exportEncryptedBackup(pass, sampleConfig).getOrThrow()
+            val exportPass = pass.copyOf()
+            val backupBlob = vault.exportEncryptedBackup(exportPass, sampleConfig).getOrThrow()
+            assertTrue(exportPass.all { it == '\u0000' })
 
             // Wrong passphrase fails
-            assertTrue(vault.importEncryptedBackup(backupBlob, "WrongPass#123".toCharArray()).isFailure)
+            val wrongPass = "WrongPass#123".toCharArray()
+            assertTrue(vault.importEncryptedBackup(backupBlob, wrongPass).isFailure)
+            assertTrue(wrongPass.all { it == '\u0000' })
 
             // Right passphrase restores atomically
-            val restored = vault.importEncryptedBackup(backupBlob, pass).getOrThrow()
+            val importPass = pass.copyOf()
+            val restored = vault.importEncryptedBackup(backupBlob, importPass).getOrThrow()
+            assertTrue(importPass.all { it == '\u0000' })
             assertArrayEquals(sampleConfig, restored)
             assertArrayEquals(sampleConfig, vault.configFile.readBytes())
 

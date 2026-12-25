@@ -8,6 +8,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.diagnostics.DeviceSnapshot
 import com.example.core.security.LogSanitizer
+import com.example.core.security.ParsedRemoteHeader
+import com.example.core.security.RcloneConfigFormat
+import com.example.core.security.RcloneConfigKind
+import com.example.core.security.RcloneConfigValidation
+import com.example.core.security.RcloneExportResult
+import com.example.core.security.RcloneImportResult
 import com.example.core.security.VaultState
 import com.example.core.transfer.ConflictPolicy
 import com.example.core.transfer.TransferState
@@ -33,6 +39,19 @@ data class QueueSummary(
     val totalFreedBytes: Long = 0L,
 )
 
+sealed interface RcloneImportPrompt {
+    data class NeedsPassword(
+        val uri: Uri,
+        val message: String,
+    ) : RcloneImportPrompt
+
+    data class ConfirmPlaintext(
+        val uri: Uri,
+        val remotes: List<ParsedRemoteHeader>,
+        val hasExistingConfig: Boolean,
+    ) : RcloneImportPrompt
+}
+
 @Immutable
 data class MainUiState(
     val preferences: AppPreferences = AppPreferences(),
@@ -44,6 +63,7 @@ data class MainUiState(
     val recentLogs: List<DiagnosticLogEntity> = emptyList(),
     val statusNotice: String? = null,
     val isVaultBusy: Boolean = false,
+    val rcloneImportPrompt: RcloneImportPrompt? = null,
 )
 
 class MainViewModel(
@@ -55,6 +75,7 @@ class MainViewModel(
     private val updateStatusFlow = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     private val noticeFlow = MutableStateFlow<String?>(null)
     private val busyFlow = MutableStateFlow(false)
+    private val rcloneImportPromptFlow = MutableStateFlow<RcloneImportPrompt?>(null)
 
     private val queueSummaryFlow = combine(
         container.database.transferTaskDao().observeAll(),
@@ -82,9 +103,9 @@ class MainViewModel(
         queueSummaryFlow,
         updateStatusFlow,
         container.database.diagnosticLogDao().observeRecent(),
-        combine(noticeFlow, busyFlow) { n, b -> n to b },
-    ) { queue, update, logs, (notice, busy) ->
-        MetaBundle(queue, update, logs, notice, busy)
+        combine(noticeFlow, busyFlow, rcloneImportPromptFlow) { n, b, p -> Triple(n, b, p) },
+    ) { queue, update, logs, (notice, busy, prompt) ->
+        MetaBundle(queue, update, logs, notice, busy, prompt)
     }
 
     val uiState: StateFlow<MainUiState> = combine(
@@ -104,6 +125,7 @@ class MainViewModel(
             recentLogs = meta.logs,
             statusNotice = meta.notice,
             isVaultBusy = meta.busy,
+            rcloneImportPrompt = meta.rcloneImportPrompt,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -165,6 +187,207 @@ class MainViewModel(
         }
     }
 
+    fun dismissRcloneImportPrompt() {
+        rcloneImportPromptFlow.value = null
+    }
+
+    /**
+     * Step 1 of direct `rclone.conf` import via SAF: reads & classifies without modifying existing config.
+     */
+    fun inspectSelectedRcloneConfig(context: Context, sourceUri: Uri) {
+        viewModelScope.launch {
+            busyFlow.value = true
+            val bytesRes = withContext(Dispatchers.IO) {
+                readBoundedBytes(context, sourceUri, RcloneConfigFormat.MAX_CONFIG_FILE_BYTES)
+            }
+            bytesRes.fold(
+                onSuccess = { bytes ->
+                    try {
+                        if (RcloneConfigFormat.isLikelyKiwaVaultBackup(bytes)) {
+                            noticeFlow.value = "El archivo seleccionado parece un respaldo propio de KiwaSync (.enc), no un rclone.conf."
+                            return@fold
+                        }
+                        when (val kind = RcloneConfigFormat.inspect(bytes)) {
+                            RcloneConfigKind.Empty -> {
+                                noticeFlow.value = "El archivo rclone.conf seleccionado está vacío."
+                            }
+                            is RcloneConfigKind.UnsupportedEncrypted -> {
+                                noticeFlow.value = "Cifrado de rclone no compatible (${kind.header}). Actualiza KiwaSync."
+                            }
+                            RcloneConfigKind.EncryptedV0 -> {
+                                rcloneImportPromptFlow.value = RcloneImportPrompt.NeedsPassword(
+                                    uri = sourceUri,
+                                    message = "Configuración cifrada por rclone (RCLONE_ENCRYPT_V0) detectada. Introduce su contraseña para descifrarla y guardarla protegida en la bóveda.",
+                                )
+                            }
+                            RcloneConfigKind.Plaintext -> {
+                                when (val valRes = RcloneConfigFormat.validatePlaintext(bytes, requireAtLeastOneRemote = true)) {
+                                    is RcloneConfigValidation.Invalid -> {
+                                        noticeFlow.value = "rclone.conf inválido: ${valRes.reason}"
+                                        container.appendLog("WARN", "Config", "Importación rechazada: ${valRes.reason}")
+                                    }
+                                    is RcloneConfigValidation.Valid -> {
+                                        val hasExisting = container.configVault.configFile.exists() &&
+                                            container.configVault.configFile.length() > 0L
+                                        rcloneImportPromptFlow.value = RcloneImportPrompt.ConfirmPlaintext(
+                                            uri = sourceUri,
+                                            remotes = valRes.remotes,
+                                            hasExistingConfig = hasExisting,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        bytes.fill(0)
+                    }
+                },
+                onFailure = { err ->
+                    noticeFlow.value = "No se pudo leer rclone.conf: ${LogSanitizer.sanitize(err.message ?: "error")}"
+                },
+            )
+            busyFlow.value = false
+        }
+    }
+
+    /**
+     * Step 2 of direct `rclone.conf` import: decrypts (if needed), validates, backs up previous config,
+     * re-encrypts inside private vault with Keystore master passphrase, and reloads the native engine.
+     */
+    fun confirmImportRcloneConfig(context: Context, sourceUri: Uri, password: CharArray?) {
+        rcloneImportPromptFlow.value = null
+        viewModelScope.launch {
+            busyFlow.value = true
+            val bytesRes = withContext(Dispatchers.IO) {
+                readBoundedBytes(context, sourceUri, RcloneConfigFormat.MAX_CONFIG_FILE_BYTES)
+            }
+            bytesRes.fold(
+                onSuccess = { rawBytes ->
+                    try {
+                        val importRes = container.configVault.importRcloneConfig(
+                            rawBytes = rawBytes,
+                            userPassword = password,
+                            configCrypto = container.rcloneConfigCrypto,
+                            requireAtLeastOneRemote = true,
+                        )
+                        when (importRes) {
+                            is RcloneImportResult.PasswordRequired -> {
+                                rcloneImportPromptFlow.value = RcloneImportPrompt.NeedsPassword(sourceUri, importRes.message)
+                            }
+                            is RcloneImportResult.Failure -> {
+                                noticeFlow.value = "Importación cancelada (configuración anterior conservada): ${importRes.reason}"
+                                container.appendLog("WARN", "Config", "Fallo al importar rclone.conf: ${importRes.reason}")
+                            }
+                            is RcloneImportResult.Success -> {
+                                val engineStatus = container.reloadEngineAfterConfigChange()
+                                vaultStateFlow.value = container.configVault.inspectState()
+                                val realRemotesNote = if (engineStatus is EngineStatus.Ready) {
+                                    val rcRemotes = container.rcClient.listRemotes().getOrDefault(emptyList())
+                                    "Motor ${engineStatus.rcloneVersion} recargado · ${rcRemotes.size} remotos leídos por RC."
+                                } else {
+                                    "Configuración guardada (${importRes.remotes.size} remotos validados). Motor: $engineStatus"
+                                }
+                                val backupNote = if (importRes.backupCreated) " Copia previa recuperable creada." else ""
+                                noticeFlow.value = "rclone.conf importado y cifrado en la bóveda. $realRemotesNote$backupNote"
+                                container.appendLog(
+                                    "INFO",
+                                    "Config",
+                                    "rclone.conf importado (${importRes.remotes.size} remotos, origenCifrado=${importRes.sourceWasEncrypted}).",
+                                )
+                            }
+                        }
+                    } finally {
+                        rawBytes.fill(0)
+                    }
+                },
+                onFailure = { err ->
+                    password?.fill('\u0000')
+                    noticeFlow.value = "Error al leer rclone.conf: ${LogSanitizer.sanitize(err.message ?: "fallo")}"
+                },
+            )
+            busyFlow.value = false
+        }
+    }
+
+    /**
+     * Exports a desktop-compatible official `rclone.conf` via SAF (encrypted with `RCLONE_ENCRYPT_V0:`
+     * or plaintext only when [allowPlaintext] is explicitly confirmed by the user).
+     */
+    fun exportRcloneConfigToSaf(
+        context: Context,
+        destUri: Uri,
+        password: CharArray?,
+        allowPlaintext: Boolean,
+    ) {
+        viewModelScope.launch {
+            busyFlow.value = true
+            val exportRes = container.configVault.exportRcloneConfig(
+                userPassword = password,
+                allowPlaintext = allowPlaintext,
+                configCrypto = container.rcloneConfigCrypto,
+            )
+            when (exportRes) {
+                is RcloneExportResult.Failure -> {
+                    noticeFlow.value = "Exportación fallida: ${exportRes.reason}"
+                    container.appendLog("WARN", "Config", "Fallo al exportar rclone.conf: ${exportRes.reason}")
+                }
+                is RcloneExportResult.Success -> {
+                    val written = withContext(Dispatchers.IO) {
+                        try {
+                            runCatching {
+                                context.contentResolver.openOutputStream(destUri)?.use { out ->
+                                    out.write(exportRes.bytes)
+                                    out.flush()
+                                } ?: error("No se pudo abrir flujo de escritura SAF")
+                            }
+                        } finally {
+                            exportRes.bytes.fill(0)
+                        }
+                    }
+                    noticeFlow.value = written.fold(
+                        onSuccess = {
+                            if (exportRes.encrypted) {
+                                "rclone.conf exportado cifrado (RCLONE_ENCRYPT_V0, compatible con rclone de escritorio)."
+                            } else {
+                                "rclone.conf exportado SIN CIFRAR. Protégelo y bórralo cuando ya no lo necesites."
+                            }
+                        },
+                        onFailure = {
+                            "Error al guardar rclone.conf: ${LogSanitizer.sanitize(it.message ?: "fallo")}"
+                        },
+                    )
+                    if (written.isSuccess) {
+                        container.appendLog("INFO", "Config", "rclone.conf exportado (cifrado=${exportRes.encrypted}).")
+                    }
+                }
+            }
+            busyFlow.value = false
+        }
+    }
+
+    fun restorePreviousRcloneConfig() {
+        viewModelScope.launch {
+            busyFlow.value = true
+            container.configVault.restorePreviousConfigBackup().fold(
+                onSuccess = {
+                    val engineStatus = container.reloadEngineAfterConfigChange()
+                    vaultStateFlow.value = container.configVault.inspectState()
+                    val detail = if (engineStatus is EngineStatus.Ready) {
+                        "Motor ${engineStatus.rcloneVersion} recargado."
+                    } else {
+                        "Motor pendiente de enlace."
+                    }
+                    noticeFlow.value = "Configuración anterior restaurada correctamente. $detail"
+                    container.appendLog("INFO", "Config", "Se restauró rclone.conf desde la copia previa.")
+                },
+                onFailure = { err ->
+                    noticeFlow.value = "No se pudo restaurar la copia previa: ${LogSanitizer.sanitize(err.message ?: "error")}"
+                },
+            )
+            busyFlow.value = false
+        }
+    }
+
     fun exportVaultBackup(context: Context, destUri: Uri, passphrase: CharArray) {
         viewModelScope.launch {
             busyFlow.value = true
@@ -179,7 +402,7 @@ class MainViewModel(
                         }
                     }
                     noticeFlow.value = written.fold(
-                        onSuccess = { "Respaldo cifrado exportado correctamente (AES-256-GCM + PBKDF2)." },
+                        onSuccess = { "Respaldo cifrado de KiwaSync exportado (AES-256-GCM + PBKDF2)." },
                         onFailure = { "Error al guardar respaldo: ${LogSanitizer.sanitize(it.message ?: "fallo")}" },
                     )
                 },
@@ -195,10 +418,7 @@ class MainViewModel(
         viewModelScope.launch {
             busyFlow.value = true
             val blobRes = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(sourceUri)?.use { it.readBytes() }
-                        ?: error("No se pudo leer el archivo seleccionado")
-                }
+                readBoundedBytes(context, sourceUri, RcloneConfigFormat.MAX_CONFIG_FILE_BYTES)
             }
             blobRes.fold(
                 onSuccess = { blob ->
@@ -206,8 +426,9 @@ class MainViewModel(
                     passphrase.fill('\u0000')
                     imported.fold(
                         onSuccess = {
+                            container.reloadEngineAfterConfigChange()
                             vaultStateFlow.value = container.configVault.inspectState()
-                            noticeFlow.value = "Respaldo importado y verificado correctamente."
+                            noticeFlow.value = "Respaldo KiwaSync importado y verificado correctamente."
                         },
                         onFailure = { err ->
                             noticeFlow.value = "No se pudo descifrar el respaldo: ${LogSanitizer.sanitize(err.message ?: "clave incorrecta o archivo dañado")}"
@@ -221,6 +442,25 @@ class MainViewModel(
             )
             busyFlow.value = false
         }
+    }
+
+    private fun readBoundedBytes(context: Context, uri: Uri, maxBytes: Int): Result<ByteArray> = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(16 * 1024)
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("El archivo supera el tamaño máximo permitido (${maxBytes / (1024 * 1024)} MiB).")
+                }
+                out.write(buf, 0, read)
+            }
+            buf.fill(0)
+            out.toByteArray()
+        } ?: error("No se pudo abrir el archivo seleccionado mediante SAF.")
     }
 
     fun probeOrInitializeEngine() {
@@ -317,6 +557,7 @@ class MainViewModel(
         val logs: List<DiagnosticLogEntity>,
         val notice: String?,
         val busy: Boolean,
+        val rcloneImportPrompt: RcloneImportPrompt?,
     )
 
     companion object {

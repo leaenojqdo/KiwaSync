@@ -5,7 +5,9 @@ import androidx.room.Room
 import com.example.core.diagnostics.DeviceDiagnostics
 import com.example.core.saf.SafStorageBridge
 import com.example.core.security.ConfigVault
+import com.example.core.security.LibrcloneConfigCrypto
 import com.example.core.security.LogSanitizer
+import com.example.core.security.RcloneConfigCrypto
 import com.example.core.update.UpdateChecker
 import com.example.data.db.DiagnosticLogEntity
 import com.example.data.db.KiwaDatabase
@@ -18,6 +20,9 @@ import com.example.engine.RcloneRcClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class KiwaSyncContainer(private val application: Application) {
@@ -31,9 +36,13 @@ class KiwaSyncContainer(private val application: Application) {
 
     val preferencesRepository = AppPreferencesRepository(application)
     val configVault = ConfigVault(application)
+    val rcloneConfigCrypto: RcloneConfigCrypto = LibrcloneConfigCrypto()
     val safBridge = SafStorageBridge(application)
     val deviceDiagnostics = DeviceDiagnostics(application)
     val updateChecker = UpdateChecker(application)
+
+    private val _configRevision = MutableStateFlow(0)
+    val configRevision: StateFlow<Int> = _configRevision.asStateFlow()
 
     val rcloneEngine: RcloneEngine = LibrcloneEngine { level, message ->
         appScope.launch {
@@ -50,6 +59,10 @@ class KiwaSyncContainer(private val application: Application) {
     }
 
     val rcClient = RcloneRcClient(rcloneEngine)
+
+    fun notifyConfigChanged() {
+        _configRevision.value = _configRevision.value + 1
+    }
 
     suspend fun appendLog(level: String, tag: String, message: String) {
         runCatching {
@@ -86,6 +99,34 @@ class KiwaSyncContainer(private val application: Application) {
                 ),
             )
         }
+    }
+
+    suspend fun reloadEngineAfterConfigChange(): EngineStatus {
+        val probe = rcloneEngine.probeAvailability()
+        if (probe is EngineStatus.NotBundled) {
+            notifyConfigChanged()
+            return probe
+        }
+        val session = configVault.openSession().getOrElse { error ->
+            return EngineStatus.Error(
+                LogSanitizer.sanitize(error.message ?: "No se pudo abrir la bóveda cifrada."),
+            )
+        }
+        val status = session.use { s ->
+            val snapshot = deviceDiagnostics.captureSnapshot()
+            val goMemLimitMb = (snapshot.totalRamMb / 4L).toInt().coerceIn(192, 512)
+            rcloneEngine.reloadConfig(
+                EngineInitConfig(
+                    configFilePath = s.configFile.absolutePath,
+                    tempDirPath = s.tempDir.absolutePath,
+                    cacheDirPath = application.cacheDir.absolutePath,
+                    configPassphrase = s.copyPassphrase(),
+                    goMemLimitMb = goMemLimitMb,
+                ),
+            )
+        }
+        notifyConfigChanged()
+        return status
     }
 }
 

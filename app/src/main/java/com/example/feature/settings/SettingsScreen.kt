@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.MainUiState
 import com.example.MainViewModel
+import com.example.RcloneImportPrompt
 import com.example.core.security.ConfigEncryptionStatus
 import com.example.core.security.VaultState
 import com.example.core.transfer.ConflictPolicy
@@ -67,26 +68,41 @@ fun SettingsScreen(
     val p = KiwaTheme.palette
     val context = LocalContext.current
 
-    var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
-    var backupPassphrase by remember { mutableStateOf("") }
+    var pendingVaultExportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingVaultImportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingRcloneExportUri by remember { mutableStateOf<Uri?>(null) }
+    var confirmRestorePrevious by remember { mutableStateOf(false) }
     var confirmResetVault by remember { mutableStateOf(false) }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri ->
-        if (uri != null) {
-            backupPassphrase = ""
-            pendingExportUri = uri
-        }
-    }
-
-    val importLauncher = rememberLauncherForActivityResult(
+    val rcloneImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            backupPassphrase = ""
-            pendingImportUri = uri
+            viewModel.inspectSelectedRcloneConfig(context, uri)
+        }
+    }
+
+    val rcloneExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) {
+            pendingRcloneExportUri = uri
+        }
+    }
+
+    val vaultExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) {
+            pendingVaultExportUri = uri
+        }
+    }
+
+    val vaultImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            pendingVaultImportUri = uri
         }
     }
 
@@ -172,6 +188,7 @@ fun SettingsScreen(
                                     ConfigEncryptionStatus.EMPTY -> "vacío"
                                     ConfigEncryptionStatus.ENCRYPTED_BY_RCLONE -> "cifrado por rclone"
                                     ConfigEncryptionStatus.PLAINTEXT_WARNING -> "TEXTO PLANO"
+                                    ConfigEncryptionStatus.UNSUPPORTED_ENCRYPTED -> "CIFRADO NO COMPATIBLE"
                                 }
                                 "OK (${if (v.hardwareBacked) "hardware" else "software"}) · rclone.conf: $enc"
                             }
@@ -184,6 +201,16 @@ fun SettingsScreen(
                         KiwaKeyValueRow("Sanitización de logs", "Activa (tokens, pass, URIs, query)")
                         Spacer(modifier = Modifier.height(6.dp))
                         KiwaKeyValueRow("Auto-backup Android", "Desactivado (allowBackup=false)")
+                    }
+                    state.statusNotice?.let { notice ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.accentAqua,
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -206,23 +233,82 @@ fun SettingsScreen(
                             testTag = "settings_wipe_temp_button",
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        "Configuración oficial de rclone (rclone.conf)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.textPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        "Compatible con rclone de escritorio (texto plano o cifrado nativo RCLONE_ENCRYPT_V0). Al importar se protege dentro de la bóveda.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.textSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    KiwaTactileButton(
+                        label = "Importar configuración de rclone",
+                        onClick = { rcloneImportLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = Icons.Outlined.FileDownload,
+                        enabled = !state.isVaultBusy,
+                        primary = true,
+                        testTag = "settings_import_rclone_conf_button",
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    KiwaTactileButton(
+                        label = "Exportar configuración de rclone",
+                        onClick = { rcloneExportLauncher.launch("rclone.conf") },
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = Icons.Outlined.FileUpload,
+                        enabled = !state.isVaultBusy &&
+                            (state.vaultState as? VaultState.Unlocked)?.configEncryptionStatus != ConfigEncryptionStatus.EMPTY,
+                        primary = false,
+                        testTag = "settings_export_rclone_conf_button",
+                    )
+                    if ((state.vaultState as? VaultState.Unlocked)?.hasPreviousBackup == true) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(
+                            onClick = { confirmRestorePrevious = true },
+                            enabled = !state.isVaultBusy,
+                            modifier = Modifier.testTag("settings_restore_prev_config_button"),
+                        ) {
+                            Text("Restaurar configuración anterior", color = p.accentAqua)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        "Respaldo cifrado de KiwaSync",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.textPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        "Formato propio (.enc, PBKDF2 310k + AES-256-GCM). No es legible por rclone de escritorio.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.textSecondary,
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         KiwaTactileButton(
-                            label = "Exportar",
-                            onClick = { exportLauncher.launch("kiwasync-vault.enc") },
+                            label = "Exportar .enc",
+                            onClick = { vaultExportLauncher.launch("kiwasync-vault.enc") },
                             modifier = Modifier.weight(1f),
                             icon = Icons.Outlined.FileUpload,
                             enabled = !state.isVaultBusy,
                             primary = false,
+                            testTag = "settings_export_vault_button",
                         )
                         KiwaTactileButton(
-                            label = "Importar",
-                            onClick = { importLauncher.launch(arrayOf("*/*")) },
+                            label = "Importar .enc",
+                            onClick = { vaultImportLauncher.launch(arrayOf("*/*")) },
                             modifier = Modifier.weight(1f),
                             icon = Icons.Outlined.FileDownload,
                             enabled = !state.isVaultBusy,
                             primary = false,
+                            testTag = "settings_import_vault_button",
                         )
                     }
                     if (state.vaultState is VaultState.Corrupted) {
@@ -309,27 +395,108 @@ fun SettingsScreen(
         }
     }
 
-    pendingExportUri?.let { uri ->
-        PassphraseDialog(
-            title = "Exportar bóveda cifrada",
-            subtitle = "Se cifra con PBKDF2WithHmacSHA256 (310,000 iteraciones) + AES-256-GCM.",
-            onConfirm = { pass ->
-                viewModel.exportVaultBackup(context, uri, pass.toCharArray())
-                pendingExportUri = null
+    state.rcloneImportPrompt?.let { prompt ->
+        when (prompt) {
+            is RcloneImportPrompt.NeedsPassword -> {
+                PassphraseDialog(
+                    title = "Descifrar rclone.conf",
+                    subtitle = prompt.message,
+                    label = "Contraseña de rclone.conf",
+                    minLength = 1,
+                    onConfirm = { pass ->
+                        viewModel.confirmImportRcloneConfig(context, prompt.uri, pass.toCharArray())
+                    },
+                    onDismiss = viewModel::dismissRcloneImportPrompt,
+                )
+            }
+            is RcloneImportPrompt.ConfirmPlaintext -> {
+                val remotesPreview = prompt.remotes.joinToString("\n") { "• ${it.name} (${it.type})" }
+                AlertDialog(
+                    onDismissRequest = viewModel::dismissRcloneImportPrompt,
+                    title = { Text("Importar rclone.conf (${prompt.remotes.size})") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "El archivo fue validado correctamente. Se detectaron estos remotos:",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(remotesPreview, style = MaterialTheme.typography.bodySmall, color = p.accentAqua)
+                            Text(
+                                if (prompt.hasExistingConfig) {
+                                    "Se guardará cifrado dentro de la bóveda privada y se creará una copia recuperable de tu configuración anterior."
+                                } else {
+                                    "Se guardará cifrado dentro de la bóveda privada de KiwaSync."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.textSecondary,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            viewModel.confirmImportRcloneConfig(context, prompt.uri, null)
+                        }) { Text("Importar") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = viewModel::dismissRcloneImportPrompt) { Text("Cancelar") }
+                    },
+                )
+            }
+        }
+    }
+
+    pendingRcloneExportUri?.let { uri ->
+        ExportRcloneConfigDialog(
+            onExportEncrypted = { pass ->
+                viewModel.exportRcloneConfigToSaf(context, uri, pass.toCharArray(), allowPlaintext = false)
+                pendingRcloneExportUri = null
             },
-            onDismiss = { pendingExportUri = null },
+            onExportPlaintext = {
+                viewModel.exportRcloneConfigToSaf(context, uri, null, allowPlaintext = true)
+                pendingRcloneExportUri = null
+            },
+            onDismiss = { pendingRcloneExportUri = null },
         )
     }
 
-    pendingImportUri?.let { uri ->
+    pendingVaultExportUri?.let { uri ->
         PassphraseDialog(
-            title = "Importar bóveda cifrada",
-            subtitle = "Introduce la frase de paso usada al exportar este respaldo.",
+            title = "Exportar respaldo KiwaSync (.enc)",
+            subtitle = "Formato propio cifrado con PBKDF2WithHmacSHA256 (310,000 iteraciones) + AES-256-GCM.",
+            onConfirm = { pass ->
+                viewModel.exportVaultBackup(context, uri, pass.toCharArray())
+                pendingVaultExportUri = null
+            },
+            onDismiss = { pendingVaultExportUri = null },
+        )
+    }
+
+    pendingVaultImportUri?.let { uri ->
+        PassphraseDialog(
+            title = "Importar respaldo KiwaSync (.enc)",
+            subtitle = "Introduce la frase de paso usada al exportar este respaldo propio de KiwaSync.",
             onConfirm = { pass ->
                 viewModel.importVaultBackup(context, uri, pass.toCharArray())
-                pendingImportUri = null
+                pendingVaultImportUri = null
             },
-            onDismiss = { pendingImportUri = null },
+            onDismiss = { pendingVaultImportUri = null },
+        )
+    }
+
+    if (confirmRestorePrevious) {
+        AlertDialog(
+            onDismissRequest = { confirmRestorePrevious = false },
+            title = { Text("Restaurar configuración anterior") },
+            text = { Text("Se restaurará el archivo rclone.conf guardado antes de la última importación y se recargará el motor.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.restorePreviousRcloneConfig()
+                    confirmRestorePrevious = false
+                }) { Text("Restaurar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRestorePrevious = false }) { Text("Cancelar") }
+            },
         )
     }
 
@@ -385,15 +552,105 @@ private fun SettingSwitch(
 }
 
 @Composable
+private fun ExportRcloneConfigDialog(
+    onExportEncrypted: (String) -> Unit,
+    onExportPlaintext: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = KiwaTheme.palette
+    var encryptWithPassword by remember { mutableStateOf(true) }
+    var password by remember { mutableStateOf("") }
+    var confirmPlaintextRisk by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Exportar configuración de rclone") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Genera un archivo rclone.conf oficial compatible con rclone de escritorio. No incluye claves internas de Android Keystore ni de KiwaSync.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Cifrar con contraseña (recomendado)", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = encryptWithPassword,
+                        onCheckedChange = {
+                            encryptWithPassword = it
+                            confirmPlaintextRisk = false
+                        },
+                    )
+                }
+                if (encryptWithPassword) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Contraseña rclone (RCLONE_ENCRYPT_V0)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text(
+                        "ADVERTENCIA: exportar sin cifrar expone tokens OAuth, contraseñas y client secrets en texto plano.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.statusDanger,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Entiendo el riesgo", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = confirmPlaintextRisk, onCheckedChange = { confirmPlaintextRisk = it })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val enabled = if (encryptWithPassword) password.isNotBlank() else confirmPlaintextRisk
+            TextButton(
+                onClick = {
+                    if (encryptWithPassword) {
+                        onExportEncrypted(password)
+                        password = ""
+                    } else {
+                        onExportPlaintext()
+                    }
+                },
+                enabled = enabled,
+            ) {
+                Text(if (encryptWithPassword) "Exportar cifrado" else "Exportar sin cifrar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                password = ""
+                onDismiss()
+            }) { Text("Cancelar") }
+        },
+    )
+}
+
+@Composable
 private fun PassphraseDialog(
     title: String,
     subtitle: String,
+    label: String = "Frase de paso (mín. 8 caracteres)",
+    minLength: Int = 8,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var pass by remember { mutableStateOf("") }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            pass = ""
+            onDismiss()
+        },
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -401,7 +658,7 @@ private fun PassphraseDialog(
                 OutlinedTextField(
                     value = pass,
                     onValueChange = { pass = it },
-                    label = { Text("Frase de paso (mín. 8 caracteres)") },
+                    label = { Text(label) },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -409,12 +666,22 @@ private fun PassphraseDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(pass) }, enabled = pass.length >= 8) {
+            TextButton(
+                onClick = {
+                    val value = pass
+                    pass = ""
+                    onConfirm(value)
+                },
+                enabled = pass.length >= minLength && pass.isNotBlank(),
+            ) {
                 Text("Confirmar")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
+            TextButton(onClick = {
+                pass = ""
+                onDismiss()
+            }) { Text("Cancelar") }
         },
     )
 }
