@@ -33,12 +33,15 @@ import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -631,16 +634,12 @@ private fun RemoteWizardDialog(
                             Text("Mostrar opciones avanzadas", style = MaterialTheme.typography.bodySmall)
                             Switch(checked = wizard.showAdvanced, onCheckedChange = { onToggleAdvanced() })
                         }
-                        val opts = prov.options.filter { !it.advanced || wizard.showAdvanced }.take(30)
+                        val opts = prov.options.filter { !it.advanced || wizard.showAdvanced }
                         opts.forEach { opt ->
-                            OutlinedTextField(
+                            RcloneDynamicOptionField(
+                                option = opt,
                                 value = wizard.fieldValues[opt.name].orEmpty(),
                                 onValueChange = { onFieldChange(opt.name, it) },
-                                label = { Text(if (opt.required) "${opt.name} *" else opt.name) },
-                                supportingText = { Text(opt.help, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                                visualTransformation = if (opt.isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -660,4 +659,94 @@ private fun RemoteWizardDialog(
             TextButton(onClick = onDismiss) { Text("Cancelar") }
         },
     )
+}
+
+
+@Composable
+private fun RcloneDynamicOptionField(
+    option: com.example.engine.RcloneProviderOption,
+    value: String,
+    onValueChange: (String) -> Unit,
+) {
+    val p = KiwaTheme.palette
+    val choices = option.examples
+    if (option.exclusive && choices.isNotEmpty()) {
+        var expanded by remember(option.name) { mutableStateOf(false) }
+        Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = choices.firstOrNull { it.first == value }?.let { choice ->
+                    if (choice.second.isBlank()) choice.first else "${choice.first} — ${choice.second}"
+                } ?: value,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text(if (option.required) "${option.name} *" else option.name) },
+                supportingText = { Text(option.help, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+                trailingIcon = {
+                    IconButton(onClick = { expanded = true }) {
+                        Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Mostrar opciones")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.fillMaxWidth(0.92f),
+            ) {
+                choices.forEach { (choiceValue, help) ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(choiceValue)
+                                if (help.isNotBlank()) Text(help, style = MaterialTheme.typography.bodySmall, color = p.textSecondary)
+                            }
+                        },
+                        onClick = {
+                            onValueChange(choiceValue)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
+    } else if (option.type.equals("bool", ignoreCase = true)) {
+        val checked = value.ifBlank { option.defaultStr }.equals("true", ignoreCase = true)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(if (option.required) "${option.name} *" else option.name, color = p.textPrimary)
+                Text(option.help, style = MaterialTheme.typography.bodySmall, color = p.textSecondary)
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = { onValueChange(it.toString()) },
+            )
+        }
+    } else {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(if (option.required) "${option.name} *" else option.name) },
+            supportingText = {
+                Column {
+                    Text(option.help, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (choices.isNotEmpty()) {
+                        Text(
+                            "Ejemplos: " + choices.joinToString(", ") { it.first },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            visualTransformation = if (option.isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
