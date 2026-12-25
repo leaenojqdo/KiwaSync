@@ -22,6 +22,9 @@ data class RcloneProviderOption(
     val advanced: Boolean,
     val type: String,
     val examples: List<Pair<String, String>>,
+    val exclusive: Boolean = false,
+    val fieldName: String = name,
+    val hiddenFromConfigurator: Boolean = false,
 )
 
 @Immutable
@@ -30,6 +33,7 @@ data class RcloneProvider(
     val prefix: String,
     val description: String,
     val options: List<RcloneProviderOption>,
+    val hiddenFromConfigurator: Boolean = false,
 )
 
 @Immutable
@@ -118,17 +122,22 @@ class RcloneRcClient(
                 val optsArr = p.optJSONArray("Options") ?: JSONArray()
                 val opts = buildList(optsArr.length()) {
                     for (j in 0 until optsArr.length()) {
-                        add(parseOption(optsArr.getJSONObject(j)))
+                        val option = parseOption(optsArr.getJSONObject(j))
+                        // rclone Hide is a bit mask: bit 2 hides an option from configurators.
+                        if (!option.hiddenFromConfigurator) add(option)
                     }
                 }
-                add(
-                    RcloneProvider(
-                        name = p.optString("Name"),
-                        prefix = p.optString("Prefix"),
-                        description = p.optString("Description"),
-                        options = opts,
-                    ),
-                )
+                // Hide uses the same visibility bit mask as backend options.
+                if ((p.optInt("Hide", 0) and 2) == 0) {
+                    add(
+                        RcloneProvider(
+                            name = p.optString("Name"),
+                            prefix = p.optString("Prefix"),
+                            description = p.optString("Description"),
+                            options = opts,
+                        ),
+                    )
+                }
             }
         }.sortedBy { it.name.lowercase() }
     }
@@ -442,6 +451,9 @@ class RcloneRcClient(
             advanced = obj.optBoolean("Advanced", false),
             type = obj.optString("Type", "string"),
             examples = examples,
+            exclusive = obj.optBoolean("Exclusive", false),
+            fieldName = obj.optString("FieldName").ifBlank { obj.optString("Name") },
+            hiddenFromConfigurator = (obj.optInt("Hide", 0) and 2) != 0,
         )
     }
 

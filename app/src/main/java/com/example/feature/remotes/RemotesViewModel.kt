@@ -191,7 +191,10 @@ class RemotesViewModel(
             it.copy(
                 wizard = it.wizard.copy(
                     selectedProvider = provider,
-                    fieldValues = emptyMap(),
+                    // Seed the form with the defaults reported by this exact rclone backend.
+                    fieldValues = provider.options
+                        .filter { it.defaultStr.isNotEmpty() }
+                        .associate { it.name to it.defaultStr },
                     pendingStateToken = "",
                     pendingOption = null,
                     oauthUrlDetected = null,
