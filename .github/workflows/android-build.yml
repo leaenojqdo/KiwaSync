@@ -1,0 +1,257 @@
+name: KiwaSync Android Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publicar GitHub Release con los artefactos generados"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kiwasync-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-librclone:
+    name: Compilar librclone.aar (arm64-v8a + 16KB ELF)
+    runs-on: ubuntu-24.04
+    outputs:
+      rclone_version: ${{ steps.meta.outputs.rclone_version }}
+      go_version: ${{ steps.meta.outputs.go_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Leer versión fijada de rclone y Go requerido desde go.mod oficial
+        id: meta
+        run: |
+          set -euo pipefail
+          source native/rclone-android/rclone-version.env
+          echo "rclone_version=${RCLONE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "ndk_version=${ANDROID_NDK_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "android_api=${ANDROID_API}" >> "$GITHUB_OUTPUT"
+          GO_MOD_URL="https://raw.githubusercontent.com/rclone/rclone/${RCLONE_VERSION}/go.mod"
+          REQ_GO="$(curl -fsSL "$GO_MOD_URL" | grep -E '^go [0-9]+\.[0-9]+' | head -n1 | awk '{print $2}')"
+          if [[ -z "$REQ_GO" ]]; then
+            echo "ERROR: No se pudo determinar la versión de Go desde ${GO_MOD_URL}" >&2
+            exit 1
+          fi
+          # Extraer major.minor para permitir la última revisión parcheada compatible
+          REQ_GO_MM="$(echo "$REQ_GO" | awk -F. '{print $1 "." $2}')"
+          echo "go_version=${REQ_GO_MM}" >> "$GITHUB_OUTPUT"
+          echo "rclone=${RCLONE_VERSION} requiere go >= ${REQ_GO} (instalando serie ${REQ_GO_MM}.x)"
+
+      - name: Configurar JDK 21 (para javap y gomobile)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Configurar Go compatible con rclone go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version: ">=${{ steps.meta.outputs.go_version }}"
+          cache: true
+
+      - name: Cache de módulos Go y build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-rclone-${{ steps.meta.outputs.rclone_version }}-${{ steps.meta.outputs.go_version }}-${{ hashFiles('native/rclone-android/patches/kiwasync_env.go') }}
+          restore-keys: |
+            go-rclone-${{ steps.meta.outputs.rclone_version }}-
+
+      - name: Configurar Android SDK y NDK 28+
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "ndk;${{ steps.meta.outputs.ndk_version }}"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${{ steps.meta.outputs.ndk_version }}" >> "$GITHUB_ENV"
+
+      - name: Compilar y verificar librclone.aar
+        run: |
+          set -euo pipefail
+          chmod +x native/rclone-android/build-librclone.sh
+          ./native/rclone-android/build-librclone.sh
+
+      - name: Verificar artefacto nativo obligatorio
+        run: |
+          set -euo pipefail
+          test -s app/libs/librclone.aar
+          test -s app/libs/librclone.aar.sha256
+          test -s app/libs/librclone-meta.json
+
+      - name: Subir artefacto librclone.aar
+        uses: actions/upload-artifact@v4
+        with:
+          name: librclone-aar-${{ steps.meta.outputs.rclone_version }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            app/libs/librclone.aar
+            app/libs/librclone.aar.sha256
+            app/libs/librclone-meta.json
+
+  test-android:
+    name: Pruebas unitarias y Robolectric
+    runs-on: ubuntu-24.04
+    needs: [ build-librclone ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Descargar librclone.aar verificado
+        uses: actions/download-artifact@v4
+        with:
+          name: librclone-aar-${{ needs.build-librclone.outputs.rclone_version }}
+          path: app/libs
+
+      - name: Configurar JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache de Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ejecutar testDebugUnitTest (falla si falta el AAR o falla cualquier prueba)
+        run: |
+          set -euo pipefail
+          test -s app/libs/librclone.aar
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Publicar informes de pruebas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-apk:
+    name: Compilar APK Debug y Release
+    runs-on: ubuntu-24.04
+    needs: [ build-librclone, test-android ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Descargar librclone.aar verificado
+        uses: actions/download-artifact@v4
+        with:
+          name: librclone-aar-${{ needs.build-librclone.outputs.rclone_version }}
+          path: app/libs
+
+      - name: Configurar JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache de Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Generar debug.keystore temporal si no existe
+        run: |
+          set -euo pipefail
+          if [[ ! -f debug.keystore && -f debug.keystore.base64 ]]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [[ ! -f debug.keystore ]]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Compilar APK Debug (con librclone.aar real)
+        run: |
+          set -euo pipefail
+          test -s app/libs/librclone.aar
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug -PkiwaArm64Only=true --no-daemon
+
+      - name: Verificar que el APK Debug contiene libgojni.so (arm64-v8a)
+        run: |
+          set -euo pipefail
+          APK_PATH="$(ls app/build/outputs/apk/debug/*.apk | head -n1)"
+          test -s "$APK_PATH"
+          echo "Verificando contenido nativo de ${APK_PATH}..."
+          unzip -l "$APK_PATH" | grep -E "lib/arm64-v8a/libgojni\.so$"
+
+      - name: Subir APK Debug
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiwasync-debug-apk
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/libs/librclone-meta.json
+
+      - name: Comprobar si existen secrets de firma release
+        id: release_secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" && -n "$STORE_PASS" && -n "$KEY_PASS" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Secrets de firma release no configurados; se omite assembleRelease."
+          fi
+
+      - name: Compilar APK Release firmado
+        if: steps.release_secrets.outputs.enabled == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+          export KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
+          ./gradlew :app:assembleRelease -PkiwaArm64Only=true --no-daemon
+          RELEASE_APK="$(ls app/build/outputs/apk/release/*.apk | head -n1)"
+          unzip -l "$RELEASE_APK" | grep -E "lib/arm64-v8a/libgojni\.so$"
+
+      - name: Subir APK Release
+        if: steps.release_secrets.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiwasync-release-apk
+          if-no-files-found: error
+          retention-days: 90
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/libs/librclone-meta.json
+
+      - name: Publicar GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('rclone-{0}-{1}', needs.build-librclone.outputs.rclone_version, github.run_number) }}
+          name: "KiwaSync (${{ needs.build-librclone.outputs.rclone_version }})"
+          generate_release_notes: true
+          files: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+            app/libs/librclone.aar.sha256
+            app/libs/librclone-meta.json

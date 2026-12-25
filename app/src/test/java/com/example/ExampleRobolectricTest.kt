@@ -2,10 +2,13 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -28,18 +31,35 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun mainFlow_showsEngineNotBundledAndSwitchesToSettingsThemeControls() {
+    fun mainFlow_navigatesAllFourRealTabsAndSwitchesThemeControls() {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("KiwaSync").assertIsDisplayed()
-        composeRule.onNodeWithText("AAR pendiente (Etapa 2)").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("AAR no incluido"))
+        composeRule.onNodeWithText("AAR no incluido").assertIsDisplayed()
 
+        // Navigate to Remotes tab
+        composeRule.onNodeWithTag("nav_tab_remotes").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remotos en la nube").assertIsDisplayed()
+
+        // Navigate to Transfers tab
+        composeRule.onNodeWithTag("nav_tab_transfers").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Liberar espacio y traspasos").assertIsDisplayed()
+
+        // Navigate to Settings tab and toggle themes
         composeRule.onNodeWithTag("nav_tab_settings").performClick()
         composeRule.waitForIdle()
-
         composeRule.onNodeWithTag("theme_option_dark").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_option_light").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_option_system").assertIsDisplayed()
+
+        // Return to Status tab
+        composeRule.onNodeWithTag("nav_tab_status").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Resumen de cola y almacenamiento"))
+        composeRule.onNodeWithText("Resumen de cola y almacenamiento").assertIsDisplayed()
     }
 }

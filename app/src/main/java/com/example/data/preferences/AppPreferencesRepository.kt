@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.transfer.ConflictPolicy
 import com.example.core.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,6 +21,12 @@ data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val reduceMotion: Boolean = false,
     val maxConcurrentTransfers: Int = 2,
+    val bandwidthLimitMbPerSec: Int = 0, // 0 = sin límite
+    val unmeteredNetworkOnly: Boolean = true,
+    val requireBatteryNotLow: Boolean = true,
+    val defaultConflictPolicy: ConflictPolicy = ConflictPolicy.SKIP,
+    val verifyWithHashByDefault: Boolean = true,
+    val keepOriginalsByDefault: Boolean = true,
 )
 
 class AppPreferencesRepository(
@@ -32,30 +39,60 @@ class AppPreferencesRepository(
             themeMode = ThemeMode.fromStorage(prefs[KEY_THEME_MODE]),
             reduceMotion = prefs[KEY_REDUCE_MOTION] ?: false,
             maxConcurrentTransfers = (prefs[KEY_MAX_TRANSFERS] ?: 2).coerceIn(1, 4),
+            bandwidthLimitMbPerSec = (prefs[KEY_BW_LIMIT] ?: 0).coerceIn(0, 100),
+            unmeteredNetworkOnly = prefs[KEY_UNMETERED_ONLY] ?: true,
+            requireBatteryNotLow = prefs[KEY_BATTERY_NOT_LOW] ?: true,
+            defaultConflictPolicy = ConflictPolicy.fromStorage(prefs[KEY_CONFLICT_POLICY]),
+            verifyWithHashByDefault = prefs[KEY_VERIFY_HASH] ?: true,
+            keepOriginalsByDefault = prefs[KEY_KEEP_ORIGINALS] ?: true,
         )
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
-        dataStore.edit { prefs ->
-            prefs[KEY_THEME_MODE] = mode.storageValue
-        }
+        dataStore.edit { it[KEY_THEME_MODE] = mode.storageValue }
     }
 
     suspend fun setReduceMotion(reduce: Boolean) {
-        dataStore.edit { prefs ->
-            prefs[KEY_REDUCE_MOTION] = reduce
-        }
+        dataStore.edit { it[KEY_REDUCE_MOTION] = reduce }
     }
 
     suspend fun setMaxConcurrentTransfers(count: Int) {
-        dataStore.edit { prefs ->
-            prefs[KEY_MAX_TRANSFERS] = count.coerceIn(1, 4)
-        }
+        dataStore.edit { it[KEY_MAX_TRANSFERS] = count.coerceIn(1, 4) }
+    }
+
+    suspend fun setBandwidthLimitMbPerSec(limit: Int) {
+        dataStore.edit { it[KEY_BW_LIMIT] = limit.coerceIn(0, 100) }
+    }
+
+    suspend fun setUnmeteredNetworkOnly(enabled: Boolean) {
+        dataStore.edit { it[KEY_UNMETERED_ONLY] = enabled }
+    }
+
+    suspend fun setRequireBatteryNotLow(enabled: Boolean) {
+        dataStore.edit { it[KEY_BATTERY_NOT_LOW] = enabled }
+    }
+
+    suspend fun setDefaultConflictPolicy(policy: ConflictPolicy) {
+        dataStore.edit { it[KEY_CONFLICT_POLICY] = policy.storageValue }
+    }
+
+    suspend fun setVerifyWithHashByDefault(enabled: Boolean) {
+        dataStore.edit { it[KEY_VERIFY_HASH] = enabled }
+    }
+
+    suspend fun setKeepOriginalsByDefault(enabled: Boolean) {
+        dataStore.edit { it[KEY_KEEP_ORIGINALS] = enabled }
     }
 
     companion object {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
         private val KEY_MAX_TRANSFERS = intPreferencesKey("max_concurrent_transfers")
+        private val KEY_BW_LIMIT = intPreferencesKey("bandwidth_limit_mbps")
+        private val KEY_UNMETERED_ONLY = booleanPreferencesKey("unmetered_network_only")
+        private val KEY_BATTERY_NOT_LOW = booleanPreferencesKey("require_battery_not_low")
+        private val KEY_CONFLICT_POLICY = stringPreferencesKey("default_conflict_policy")
+        private val KEY_VERIFY_HASH = booleanPreferencesKey("verify_with_hash_default")
+        private val KEY_KEEP_ORIGINALS = booleanPreferencesKey("keep_originals_default")
     }
 }

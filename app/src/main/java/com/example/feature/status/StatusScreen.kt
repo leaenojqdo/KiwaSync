@@ -1,7 +1,6 @@
 package com.example.feature.status
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Refresh
@@ -35,18 +35,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.MainUiState
 import com.example.R
+import com.example.core.security.ConfigEncryptionStatus
 import com.example.core.security.VaultState
+import com.example.core.ui.FormatUtils
 import com.example.core.ui.components.KiwaKeyValueRow
 import com.example.core.ui.components.KiwaPanel
 import com.example.core.ui.components.KiwaRecessedWell
 import com.example.core.ui.components.KiwaStatusBadge
 import com.example.core.ui.components.KiwaTactileButton
 import com.example.core.ui.components.StatusTone
-import com.example.core.ui.theme.KiwaMonoFont
 import com.example.core.ui.theme.KiwaTheme
 import com.example.engine.EngineStatus
 
@@ -56,6 +57,7 @@ fun StatusScreen(
     onInitializeVault: () -> Unit,
     onWipeTemp: () -> Unit,
     onProbeEngine: () -> Unit,
+    onOpenTransfers: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -99,14 +101,22 @@ fun StatusScreen(
                                 color = p.textPrimary,
                             )
                             Text(
-                                text = "Base nativa · Etapa 1",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "v${BuildConfig.VERSION_NAME} · rclone objetivo ${BuildConfig.PINNED_RCLONE_VERSION}",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = p.textSecondary,
                             )
                         }
                         KiwaStatusBadge(
-                            label = if (state.vaultState is VaultState.Unlocked) "Bóveda lista" else "Sin inicializar",
-                            tone = if (state.vaultState is VaultState.Unlocked) StatusTone.SUCCESS else StatusTone.WARNING,
+                            label = when (state.vaultState) {
+                                is VaultState.Unlocked -> "Bóveda lista"
+                                is VaultState.Corrupted -> "Bóveda dañada"
+                                else -> "Sin inicializar"
+                            },
+                            tone = when (state.vaultState) {
+                                is VaultState.Unlocked -> StatusTone.SUCCESS
+                                is VaultState.Corrupted -> StatusTone.DANGER
+                                else -> StatusTone.WARNING
+                            },
                         )
                     }
 
@@ -123,10 +133,49 @@ fun StatusScreen(
                 }
             }
 
+            item(key = "queue_summary") {
+                KiwaPanel {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Resumen de cola y almacenamiento",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = p.textPrimary,
+                        )
+                        KiwaStatusBadge(
+                            label = FormatUtils.formatBytes(state.queueSummary.totalFreedBytes),
+                            tone = StatusTone.SUCCESS,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
+                        KiwaKeyValueRow("Pendientes / activas", "${state.queueSummary.pendingCount}", monoValue = true)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        KiwaKeyValueRow("Completadas", "${state.queueSummary.completedCount}", monoValue = true)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        KiwaKeyValueRow("Retenidas / fallidas", "${state.queueSummary.failedOrRetainedCount}", monoValue = true)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        KiwaKeyValueRow("Espacio local liberado", FormatUtils.formatBytes(state.queueSummary.totalFreedBytes), monoValue = true)
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    KiwaTactileButton(
+                        label = "Liberar espacio de carpeta SAF",
+                        icon = Icons.Outlined.FolderOpen,
+                        onClick = onOpenTransfers,
+                        primary = true,
+                        testTag = "open_transfers_shortcut_button",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
             item(key = "engine") {
                 val (badgeText, badgeTone) = when (state.engineStatus) {
                     is EngineStatus.Ready -> "rclone activo" to StatusTone.SUCCESS
-                    is EngineStatus.NotBundled -> "AAR pendiente (Etapa 2)" to StatusTone.WARNING
+                    is EngineStatus.NotBundled -> "AAR no incluido" to StatusTone.WARNING
                     EngineStatus.Initializing -> "Inicializando…" to StatusTone.INFO
                     EngineStatus.Uninitialized -> "Listo para iniciar" to StatusTone.INFO
                     is EngineStatus.Error -> "Error de motor" to StatusTone.DANGER
@@ -151,31 +200,29 @@ fun StatusScreen(
                     KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
                         when (val eng = state.engineStatus) {
                             is EngineStatus.NotBundled -> {
+                                KiwaKeyValueRow("Versión objetivo", BuildConfig.PINNED_RCLONE_VERSION, monoValue = true)
+                                Spacer(modifier = Modifier.height(6.dp))
                                 KiwaKeyValueRow("Integración", "librclone / gomobile (JNI)", monoValue = true)
                                 Spacer(modifier = Modifier.height(6.dp))
                                 KiwaKeyValueRow("Artefacto esperado", eng.expectedArtifact, monoValue = true)
-                                Spacer(modifier = Modifier.height(6.dp))
-                                KiwaKeyValueRow("Puente Java/Go", eng.expectedBridgeClass, monoValue = true)
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "La aplicación no simula operaciones en la nube: las funciones de remotos y transferencias se conectarán en la Etapa 2 al enlazar librclone.aar compilado con CGO_ENABLED=1.",
+                                    text = "KiwaSync nunca simula respuestas de rclone. Compila el AAR mediante el workflow de GitHub Actions (.github/workflows/android-build.yml) para activar las llamadas RPC reales.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = p.textSecondary,
                                 )
                             }
                             is EngineStatus.Ready -> {
-                                KiwaKeyValueRow("Versión RPC", eng.rcloneVersion, monoValue = true)
+                                KiwaKeyValueRow("Versión real", eng.rcloneVersion, monoValue = true)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                KiwaKeyValueRow("Shim de entorno", if (eng.hasEnvShim) "Activo (RCLONE_CONFIG/PASS)" else "Fallback RC", monoValue = true)
                             }
                             is EngineStatus.Error -> {
-                                Text(
-                                    text = eng.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = p.statusDanger,
-                                )
+                                Text(eng.message, style = MaterialTheme.typography.bodySmall, color = p.statusDanger)
                             }
                             else -> {
                                 Text(
-                                    text = "Puente JNI detectado y listo para inicializar.",
+                                    text = "Puente JNI detectado y listo para inicializar con la configuración privada.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = p.textSecondary,
                                 )
@@ -186,7 +233,7 @@ fun StatusScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     KiwaTactileButton(
-                        label = "Comprobar disponibilidad del motor",
+                        label = "Comprobar / inicializar motor",
                         icon = Icons.Outlined.Refresh,
                         onClick = onProbeEngine,
                         primary = false,
@@ -199,67 +246,47 @@ fun StatusScreen(
 
             item(key = "vault") {
                 KiwaPanel {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Outlined.Shield,
-                                contentDescription = null,
-                                tint = p.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Bóveda de configuración",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = p.textPrimary,
-                            )
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Shield, contentDescription = null, tint = p.primary, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Bóveda y cifrado real", style = MaterialTheme.typography.titleLarge, color = p.textPrimary)
                     }
-
                     Spacer(modifier = Modifier.height(10.dp))
-
                     KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
                         when (val vault = state.vaultState) {
-                            VaultState.Uninitialized -> {
-                                Text(
-                                    text = "Sin inicializar. Al inicializar se generará una clave maestra aleatoria sellada con AndroidKeyStore (AES-256-GCM) dentro de almacenamiento privado.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = p.textSecondary,
-                                )
-                            }
+                            VaultState.Uninitialized -> Text(
+                                text = "Sin inicializar. Se sellará una clave maestra aleatoria con AndroidKeyStore (AES-256-GCM) para proteger RCLONE_CONFIG_PASS.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = p.textSecondary,
+                            )
                             is VaultState.Unlocked -> {
-                                KiwaKeyValueRow("Cifrado", vault.cipherProvider, monoValue = true)
+                                KiwaKeyValueRow("Keystore hardware", if (vault.hardwareBacked) "Sí (TEE/StrongBox)" else "Software", monoValue = true)
                                 Spacer(modifier = Modifier.height(6.dp))
-                                KiwaKeyValueRow(
-                                    "Archivo rclone.conf",
-                                    if (vault.configExists) "Privado (${vault.configSizeBytes} B)" else "Pendiente",
-                                    monoValue = true,
-                                )
+                                val encLabel = when (vault.configEncryptionStatus) {
+                                    ConfigEncryptionStatus.EMPTY -> "Vacío (sin secretos)"
+                                    ConfigEncryptionStatus.ENCRYPTED_BY_RCLONE -> "Cifrado por rclone"
+                                    ConfigEncryptionStatus.PLAINTEXT_WARNING -> "ATENCIÓN: Texto plano detectado"
+                                }
+                                KiwaKeyValueRow("Estado rclone.conf", encLabel, monoValue = true)
                                 Spacer(modifier = Modifier.height(6.dp))
                                 KiwaKeyValueRow("Archivos temporales", "${vault.tempFileCount}", monoValue = true)
                             }
-                            is VaultState.Error -> {
-                                Text(
-                                    text = vault.message,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = p.statusDanger,
-                                )
-                            }
+                            is VaultState.Corrupted -> Text(
+                                text = vault.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = p.statusDanger,
+                            )
+                            is VaultState.Error -> Text(
+                                text = vault.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = p.statusDanger,
+                            )
                         }
                     }
-
                     Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         KiwaTactileButton(
-                            label = if (state.vaultState is VaultState.Unlocked) "Verificar bóveda" else "Inicializar bóveda",
+                            label = if (state.vaultState is VaultState.Unlocked) "Verificar" else "Inicializar",
                             icon = Icons.Outlined.Lock,
                             onClick = onInitializeVault,
                             primary = true,
@@ -274,7 +301,7 @@ fun StatusScreen(
                             primary = false,
                             enabled = !state.isVaultBusy,
                             testTag = "wipe_temp_button",
-                            modifier = Modifier.weight(0.85f),
+                            modifier = Modifier.weight(0.95f),
                         )
                     }
                 }
@@ -289,57 +316,28 @@ fun StatusScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Memory,
-                                    contentDescription = null,
-                                    tint = p.accentAqua,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                                Icon(Icons.Outlined.Memory, contentDescription = null, tint = p.accentAqua, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Telemetría del dispositivo",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = p.textPrimary,
-                                )
+                                Text("Telemetría del dispositivo", style = MaterialTheme.typography.titleLarge, color = p.textPrimary)
                             }
                             KiwaStatusBadge(
                                 label = if (diag.arm64Ready) "ARM64" else diag.primaryAbi,
                                 tone = if (diag.arm64Ready) StatusTone.INFO else StatusTone.NEUTRAL,
                             )
                         }
-
                         Spacer(modifier = Modifier.height(10.dp))
-
                         KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
                             KiwaKeyValueRow("Dispositivo", diag.deviceLabel)
                             Spacer(modifier = Modifier.height(6.dp))
                             KiwaKeyValueRow("Sistema", diag.androidVersionLabel, monoValue = true)
                             Spacer(modifier = Modifier.height(6.dp))
-                            KiwaKeyValueRow("ABIs soportadas", diag.supportedAbis, monoValue = true)
+                            KiwaKeyValueRow("RAM disponible", "${diag.availableRamMb} MB / ${diag.totalRamMb} MB", monoValue = true)
                             Spacer(modifier = Modifier.height(6.dp))
-                            KiwaKeyValueRow(
-                                "RAM disponible",
-                                "${diag.availableRamMb} MB / ${diag.totalRamMb} MB",
-                                monoValue = true,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            KiwaKeyValueRow(
-                                "Espacio privado libre",
-                                "${diag.privateStorageFreeMb} MB",
-                                monoValue = true,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            KiwaKeyValueRow(
-                                "Concurrencia configurada",
-                                "${state.preferences.maxConcurrentTransfers} transferencias",
-                                monoValue = true,
-                            )
+                            KiwaKeyValueRow("Espacio privado libre", "${diag.privateStorageFreeMb} MB", monoValue = true)
                         }
-
                         Spacer(modifier = Modifier.height(12.dp))
-
                         KiwaTactileButton(
-                            label = "Ajustes de tema y rendimiento",
+                            label = "Ajustes, seguridad y actualizaciones",
                             icon = Icons.Outlined.Tune,
                             onClick = onOpenSettings,
                             primary = false,

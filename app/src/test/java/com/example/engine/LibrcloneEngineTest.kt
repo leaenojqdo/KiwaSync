@@ -7,10 +7,23 @@ import org.junit.Test
 class LibrcloneEngineTest {
 
     @Test
-    fun probeAvailability_reportsNotBundledWhenAarMissing() = runTest {
+    fun probeAvailabilityAndInitializeOnce_reportNotBundledWhenAarMissing() = runTest {
         val engine = LibrcloneEngine()
-        val status = engine.probeAvailability()
-        assertTrue(status is EngineStatus.NotBundled)
+        val probed = engine.probeAvailability()
+        assertTrue(probed is EngineStatus.NotBundled)
+
+        val pass = "secret-pass".toCharArray()
+        val initialized = engine.initializeOnce(
+            EngineInitConfig(
+                configFilePath = "/tmp/rclone.conf",
+                tempDirPath = "/tmp/kiwa_tmp",
+                cacheDirPath = "/tmp/kiwa_cache",
+                configPassphrase = pass,
+            ),
+        )
+        assertTrue(initialized is EngineStatus.NotBundled)
+        // Passphrase array must be cleared after initializeOnce returns
+        assertTrue(pass.all { it == '\u0000' })
 
         val rpcResult = engine.callRpc("core/version", "{}")
         assertTrue(rpcResult.isFailure)

@@ -9,6 +9,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+data class EngineInitConfig(
+    val configFilePath: String,
+    val tempDirPath: String,
+    val cacheDirPath: String,
+    val configPassphrase: CharArray?,
+    val goMemLimitMb: Int = 256,
+) {
+    fun clearPassphrase() {
+        configPassphrase?.fill('\u0000')
+    }
+}
 
 sealed interface EngineStatus {
     data class NotBundled(
@@ -18,7 +31,12 @@ sealed interface EngineStatus {
 
     data object Uninitialized : EngineStatus
     data object Initializing : EngineStatus
-    data class Ready(val rcloneVersion: String) : EngineStatus
+    data class Ready(
+        val rcloneVersion: String,
+        val hasEnvShim: Boolean,
+        val configPath: String,
+    ) : EngineStatus
+
     data class Error(val message: String) : EngineStatus
 
     companion object {
@@ -29,31 +47,50 @@ sealed interface EngineStatus {
 data class RcCallResult(
     val status: Int,
     val outputJson: String,
-)
+) {
+    val isSuccess: Boolean get() = status in 200..299
+
+    fun extractErrorMessage(): String {
+        if (isSuccess) return ""
+        return runCatching {
+            val obj = JSONObject(outputJson)
+            obj.optString("error").ifBlank { outputJson }
+        }.getOrDefault(outputJson.ifBlank { "Error HTTP $status" })
+            .let(LogSanitizer::sanitize)
+    }
+}
 
 /**
  * Decoupled contract isolating KiwaSync from the underlying native rclone bridge.
- * Etapa 1 checks real native availability without simulating responses;
- * Etapa 2 connects directly to the compiled `librclone.aar` via `LibrcloneEngine`.
+ * Never simulates responses when `librclone.aar` is absent.
  */
 interface RcloneEngine {
     val status: StateFlow<EngineStatus>
     suspend fun probeAvailability(): EngineStatus
-    suspend fun initialize(configFilePath: String): EngineStatus
+    suspend fun initializeOnce(config: EngineInitConfig): EngineStatus
     suspend fun callRpc(method: String, inputJson: String = "{}"): Result<RcCallResult>
     suspend fun shutdown()
 }
 
-class LibrcloneEngine : RcloneEngine {
+class LibrcloneEngine(
+    private val logCallback: ((level: String, message: String) -> Unit)? = null,
+) : RcloneEngine {
 
     private val mutex = Mutex()
     private val _status = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
     override val status: StateFlow<EngineStatus> = _status.asStateFlow()
 
+    private var initializedOnce = false
     private var bridgeClass: Class<*>? = null
     private var initMethod: Method? = null
     private var rpcMethod: Method? = null
     private var finalizeMethod: Method? = null
+
+    // Minimal documented shim methods from native/rclone-android/patches/kiwasync_env.go
+    private var setEnvMethod: Method? = null
+    private var setConfigPathMethod: Method? = null
+    private var setConfigPasswordMethod: Method? = null
+    private var clearConfigPasswordMethod: Method? = null
 
     override suspend fun probeAvailability(): EngineStatus = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -62,30 +99,94 @@ class LibrcloneEngine : RcloneEngine {
         }
     }
 
-    override suspend fun initialize(configFilePath: String): EngineStatus = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            if (!resolveBridgeLocked()) {
-                return@withLock _status.value
-            }
-            _status.value = EngineStatus.Initializing
-            runCatching {
-                initMethod?.invoke(null)
-                val versionRes = invokeRpcLocked("core/version", "{}")
-                if (versionRes.status in 200..299) {
-                    _status.value = EngineStatus.Ready(rcloneVersion = versionRes.outputJson)
-                } else {
-                    _status.value = EngineStatus.Error(
-                        "core/version respondió HTTP ${versionRes.status}: ${LogSanitizer.sanitize(versionRes.outputJson)}",
-                    )
+    override suspend fun initializeOnce(config: EngineInitConfig): EngineStatus =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (initializedOnce && _status.value is EngineStatus.Ready) {
+                    config.clearPassphrase()
+                    return@withLock _status.value
                 }
-            }.getOrElse { error ->
-                _status.value = EngineStatus.Error(
-                    LogSanitizer.sanitize(error.message ?: "Fallo al inicializar librclone"),
-                )
+                if (!resolveBridgeLocked()) {
+                    config.clearPassphrase()
+                    return@withLock _status.value
+                }
+
+                _status.value = EngineStatus.Initializing
+                val hasEnvShim = setConfigPathMethod != null && setEnvMethod != null
+
+                try {
+                    // 1. Configure Go process environment STRICTLY before rcloneInitialize()
+                    if (hasEnvShim) {
+                        val configDir = java.io.File(config.configFilePath).parentFile?.absolutePath ?: config.tempDirPath
+                        setEnvMethod?.invoke(null, "TMPDIR", config.tempDirPath)
+                        setEnvMethod?.invoke(null, "RCLONE_TEMP_DIR", config.tempDirPath)
+                        setEnvMethod?.invoke(null, "RCLONE_CACHE_DIR", config.cacheDirPath)
+                        setEnvMethod?.invoke(null, "HOME", configDir)
+                        setEnvMethod?.invoke(null, "XDG_CONFIG_HOME", configDir)
+                        setEnvMethod?.invoke(null, "XDG_CACHE_HOME", config.cacheDirPath)
+                        setEnvMethod?.invoke(null, "RCLONE_ASK_PASSWORD", "false")
+                        setEnvMethod?.invoke(null, "GOMEMLIMIT", "${config.goMemLimitMb.coerceAtLeast(128)}MiB")
+                        setConfigPathMethod?.invoke(null, config.configFilePath)
+
+                        val passChars = config.configPassphrase
+                        if (passChars != null && passChars.isNotEmpty()) {
+                            setConfigPasswordMethod?.invoke(null, String(passChars))
+                        }
+                    }
+
+                    // 2. Initialize official rclone library
+                    initMethod?.invoke(null)
+
+                    // 3. Defense-in-depth: also assert config path & password via RC API
+                    val setPathPayload = JSONObject().put("path", config.configFilePath).toString()
+                    val setPathRes = invokeRpcLocked("config/setpath", setPathPayload)
+                    if (!setPathRes.isSuccess) {
+                        logSafe("WARN", "config/setpath respondió HTTP ${setPathRes.status}: ${setPathRes.extractErrorMessage()}")
+                    }
+
+                    val passChars = config.configPassphrase
+                    if (passChars != null && passChars.isNotEmpty() && !hasEnvShim) {
+                        // Fallback if an upstream AAR without kiwasync_env.go is used
+                        val unlockPayload = JSONObject()
+                            .put("configPassword", String(passChars))
+                            .toString()
+                        val unlockRes = invokeRpcLocked("config/unlock", unlockPayload)
+                        if (!unlockRes.isSuccess) {
+                            logSafe("WARN", "config/unlock respondió HTTP ${unlockRes.status}")
+                        }
+                    }
+
+                    // 4. Query real version via core/version
+                    val versionRes = invokeRpcLocked("core/version", "{}")
+                    if (!versionRes.isSuccess) {
+                        val errMsg = "core/version respondió HTTP ${versionRes.status}: ${versionRes.extractErrorMessage()}"
+                        logSafe("ERROR", errMsg)
+                        _status.value = EngineStatus.Error(errMsg)
+                        return@withLock _status.value
+                    }
+
+                    val versionStr = runCatching {
+                        JSONObject(versionRes.outputJson).optString("version", versionRes.outputJson)
+                    }.getOrDefault(versionRes.outputJson)
+
+                    initializedOnce = true
+                    _status.value = EngineStatus.Ready(
+                        rcloneVersion = versionStr,
+                        hasEnvShim = hasEnvShim,
+                        configPath = config.configFilePath,
+                    )
+                    logSafe("INFO", "Motor rclone inicializado: $versionStr (envShim=$hasEnvShim)")
+                } catch (e: Exception) {
+                    val cause = e.cause ?: e
+                    val msg = LogSanitizer.sanitize(cause.message ?: "Fallo al inicializar librclone")
+                    logSafe("ERROR", "Error al inicializar motor: $msg")
+                    _status.value = EngineStatus.Error(msg)
+                } finally {
+                    config.clearPassphrase()
+                }
+                _status.value
             }
-            _status.value
         }
-    }
 
     override suspend fun callRpc(method: String, inputJson: String): Result<RcCallResult> =
         withContext(Dispatchers.IO) {
@@ -95,17 +196,25 @@ class LibrcloneEngine : RcloneEngine {
                         IllegalStateException("Motor rclone no inicializado (${_status.value})"),
                     )
                 }
-                runCatching { invokeRpcLocked(method, inputJson) }
+                runCatching {
+                    invokeRpcLocked(method, inputJson)
+                }.onFailure { error ->
+                    val cause = error.cause ?: error
+                    logSafe("ERROR", "RPC $method falló: ${LogSanitizer.sanitize(cause.message ?: "error")}")
+                }
             }
         }
 
     override suspend fun shutdown() {
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                runCatching { clearConfigPasswordMethod?.invoke(null) }
                 runCatching { finalizeMethod?.invoke(null) }
+                initializedOnce = false
                 if (bridgeClass != null) {
                     _status.value = EngineStatus.Uninitialized
                 }
+                logSafe("INFO", "Motor rclone finalizado.")
             }
         }
     }
@@ -121,6 +230,20 @@ class LibrcloneEngine : RcloneEngine {
             initMethod = init
             rpcMethod = rpc
             finalizeMethod = fin
+
+            // Optional KiwaSync env shim methods (verified strictly by build-librclone.sh)
+            setEnvMethod = runCatching {
+                clazz.getMethod("rcloneSetEnv", String::class.java, String::class.java)
+            }.getOrNull()
+            setConfigPathMethod = runCatching {
+                clazz.getMethod("rcloneSetConfigPath", String::class.java)
+            }.getOrNull()
+            setConfigPasswordMethod = runCatching {
+                clazz.getMethod("rcloneSetConfigPassword", String::class.java)
+            }.getOrNull()
+            clearConfigPasswordMethod = runCatching {
+                clazz.getMethod("rcloneClearConfigPassword")
+            }.getOrNull()
             true
         }.getOrDefault(false)
 
@@ -144,5 +267,9 @@ class LibrcloneEngine : RcloneEngine {
             ?: 500
         val output = (outputGetter.invoke(resultObj) as? String).orEmpty()
         return RcCallResult(status = code, outputJson = output)
+    }
+
+    private fun logSafe(level: String, message: String) {
+        logCallback?.invoke(level, LogSanitizer.sanitize(message))
     }
 }

@@ -42,9 +42,12 @@ import com.example.core.ui.components.KiwaNavDestination
 import com.example.core.ui.theme.KiwaSyncTheme
 import com.example.core.ui.theme.KiwaTheme
 import com.example.core.ui.theme.ThemeMode
-import com.example.feature.common.EnginePendingScreen
+import com.example.feature.remotes.RemotesScreen
+import com.example.feature.remotes.RemotesViewModel
 import com.example.feature.settings.SettingsScreen
 import com.example.feature.status.StatusScreen
+import com.example.feature.transfers.TransfersScreen
+import com.example.feature.transfers.TransfersViewModel
 import com.example.navigation.KiwaRoutes
 
 class MainActivity : ComponentActivity() {
@@ -53,11 +56,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val container = (application as KiwaSyncApplication).container
         setContent {
-            val viewModel: MainViewModel = viewModel(factory = MainViewModel.factory(container))
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val mainViewModel: MainViewModel = viewModel(factory = MainViewModel.factory(container))
+            val remotesViewModel: RemotesViewModel = viewModel(factory = RemotesViewModel.factory(container))
+            val transfersViewModel: TransfersViewModel = viewModel(factory = TransfersViewModel.factory(container))
+            val mainState by mainViewModel.uiState.collectAsStateWithLifecycle()
 
             val systemDark = isSystemInDarkTheme()
-            val resolvedDark = when (state.preferences.themeMode) {
+            val resolvedDark = when (mainState.preferences.themeMode) {
                 ThemeMode.SYSTEM -> systemDark
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
@@ -79,10 +84,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            KiwaSyncTheme(themeMode = state.preferences.themeMode) {
+            KiwaSyncTheme(themeMode = mainState.preferences.themeMode) {
                 KiwaSyncRootShell(
-                    state = state,
-                    viewModel = viewModel,
+                    mainState = mainState,
+                    mainViewModel = mainViewModel,
+                    remotesViewModel = remotesViewModel,
+                    transfersViewModel = transfersViewModel,
                 )
             }
         }
@@ -91,8 +98,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun KiwaSyncRootShell(
-    state: MainUiState,
-    viewModel: MainViewModel,
+    mainState: MainUiState,
+    mainViewModel: MainViewModel,
+    remotesViewModel: RemotesViewModel,
+    transfersViewModel: TransfersViewModel,
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -101,34 +110,10 @@ private fun KiwaSyncRootShell(
 
     val destinations = remember {
         listOf(
-            KiwaNavDestination(
-                route = KiwaRoutes.STATUS,
-                label = "Estado",
-                icon = Icons.Outlined.Dashboard,
-                selectedIcon = Icons.Filled.Dashboard,
-                testTag = "nav_tab_status",
-            ),
-            KiwaNavDestination(
-                route = KiwaRoutes.REMOTES,
-                label = "Remotos",
-                icon = Icons.Outlined.CloudQueue,
-                selectedIcon = Icons.Filled.CloudQueue,
-                testTag = "nav_tab_remotes",
-            ),
-            KiwaNavDestination(
-                route = KiwaRoutes.TRANSFERS,
-                label = "Traspasos",
-                icon = Icons.Outlined.SyncAlt,
-                selectedIcon = Icons.Filled.SyncAlt,
-                testTag = "nav_tab_transfers",
-            ),
-            KiwaNavDestination(
-                route = KiwaRoutes.SETTINGS,
-                label = "Ajustes",
-                icon = Icons.Outlined.Settings,
-                selectedIcon = Icons.Filled.Settings,
-                testTag = "nav_tab_settings",
-            ),
+            KiwaNavDestination(KiwaRoutes.STATUS, "Estado", Icons.Outlined.Dashboard, Icons.Filled.Dashboard, "nav_tab_status"),
+            KiwaNavDestination(KiwaRoutes.REMOTES, "Remotos", Icons.Outlined.CloudQueue, Icons.Filled.CloudQueue, "nav_tab_remotes"),
+            KiwaNavDestination(KiwaRoutes.TRANSFERS, "Traspasos", Icons.Outlined.SyncAlt, Icons.Filled.SyncAlt, "nav_tab_transfers"),
+            KiwaNavDestination(KiwaRoutes.SETTINGS, "Ajustes", Icons.Outlined.Settings, Icons.Filled.Settings, "nav_tab_settings"),
         )
     }
 
@@ -172,52 +157,24 @@ private fun KiwaSyncRootShell(
             ) {
                 composable(KiwaRoutes.STATUS) {
                     StatusScreen(
-                        state = state,
-                        onInitializeVault = viewModel::initializeOrVerifyVault,
-                        onWipeTemp = viewModel::wipeTempDirectory,
-                        onProbeEngine = viewModel::probeOrInitializeEngine,
+                        state = mainState,
+                        onInitializeVault = mainViewModel::initializeOrVerifyVault,
+                        onWipeTemp = mainViewModel::wipeInactiveTempFiles,
+                        onProbeEngine = mainViewModel::probeOrInitializeEngine,
+                        onOpenTransfers = { navigateToTab(KiwaRoutes.TRANSFERS) },
                         onOpenSettings = { navigateToTab(KiwaRoutes.SETTINGS) },
                     )
                 }
                 composable(KiwaRoutes.REMOTES) {
-                    EnginePendingScreen(
-                        title = "Administración de remotos",
-                        stageLabel = "Disponible tras Etapa 2 y 3",
-                        summary = "Esta sección se conectará a la API RC de rclone (config/providers y config/create) cuando librclone.aar esté enlazado, sin proveedores ficticios ni configuraciones simuladas.",
-                        plannedCapabilities = listOf(
-                            "Descubrimiento dinámico de todos los backends oficiales de rclone",
-                            "Asistente de alta/edición con máquina de estados no interactiva",
-                            "Flujos OAuth mediante Custom Tabs y almacenamiento cifrado en bóveda",
-                            "Importación y exportación cifrada con PBKDF2 + AES-256-GCM",
-                        ),
-                        icon = Icons.Outlined.CloudQueue,
-                        onReturnToStatus = { navigateToTab(KiwaRoutes.STATUS) },
-                    )
+                    val remotesState by remotesViewModel.uiState.collectAsStateWithLifecycle()
+                    RemotesScreen(state = remotesState, viewModel = remotesViewModel)
                 }
                 composable(KiwaRoutes.TRANSFERS) {
-                    EnginePendingScreen(
-                        title = "Cola de transferencias y sincronización",
-                        stageLabel = "Disponible tras Etapa 2 y 5",
-                        summary = "KiwaSync ejecutará las transferencias reales en segundo plano mediante ForegroundService (dataSync), WorkManager y estadísticas en vivo de rclone (core/stats).",
-                        plannedCapabilities = listOf(
-                            "Copia, descarga y transferencia directa entre remotos",
-                            "Progreso real, velocidad, cancelación (job/stop) y reintentos",
-                            "Sincronización segura con vista previa previa (dry-run) anti-borrado",
-                            "Historial persistente local en Room",
-                        ),
-                        icon = Icons.Outlined.SyncAlt,
-                        onReturnToStatus = { navigateToTab(KiwaRoutes.STATUS) },
-                    )
+                    val transfersState by transfersViewModel.uiState.collectAsStateWithLifecycle()
+                    TransfersScreen(state = transfersState, viewModel = transfersViewModel)
                 }
                 composable(KiwaRoutes.SETTINGS) {
-                    SettingsScreen(
-                        state = state,
-                        onSelectTheme = viewModel::setThemeMode,
-                        onToggleReduceMotion = viewModel::setReduceMotion,
-                        onSelectConcurrency = viewModel::setMaxConcurrentTransfers,
-                        onVerifyVault = viewModel::initializeOrVerifyVault,
-                        onWipeTemp = viewModel::wipeTempDirectory,
-                    )
+                    SettingsScreen(state = mainState, viewModel = mainViewModel)
                 }
             }
         }

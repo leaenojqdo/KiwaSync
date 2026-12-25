@@ -69,8 +69,16 @@ class AndroidKeystoreVaultCipher(
     override val providerName: String = "AndroidKeyStore (AES-256-GCM)"
 
     override fun isHardwareBackedAvailable(): Boolean = runCatching {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        ks.containsAlias(keyAlias) || true
+        val secretKey = getOrCreateSecretKey()
+        val factory = SecretKeyFactory.getInstance(secretKey.algorithm, ANDROID_KEYSTORE)
+        val keyInfo = factory.getKeySpec(secretKey, android.security.keystore.KeyInfo::class.java) as android.security.keystore.KeyInfo
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            keyInfo.securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
+                keyInfo.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        } else {
+            @Suppress("DEPRECATION")
+            keyInfo.isInsideSecureHardware
+        }
     }.getOrDefault(false)
 
     override fun encrypt(plaintext: ByteArray): EncryptedEnvelope {

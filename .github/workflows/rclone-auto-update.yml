@@ -1,0 +1,75 @@
+name: Actualizar rclone oficial automáticamente
+
+on:
+  schedule:
+    # Todos los lunes a las 06:00 UTC
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-rclone-release:
+    name: Comprobar nueva release estable de rclone/rclone
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Comparar versión fijada con la última release estable oficial
+        id: check
+        run: |
+          set -euo pipefail
+          source native/rclone-android/rclone-version.env
+          CURRENT="${RCLONE_VERSION}"
+          RELEASE_JSON="$(curl -fsSL https://api.github.com/repos/rclone/rclone/releases/latest)"
+          LATEST="$(echo "$RELEASE_JSON" | jq -r '.tag_name')"
+          IS_PRERELEASE="$(echo "$RELEASE_JSON" | jq -r '.prerelease')"
+          IS_DRAFT="$(echo "$RELEASE_JSON" | jq -r '.draft')"
+
+          echo "Versión actual fijada : ${CURRENT}"
+          echo "Última release oficial: ${LATEST} (prerelease=${IS_PRERELEASE}, draft=${IS_DRAFT})"
+
+          if [[ "$IS_PRERELEASE" == "true" || "$IS_DRAFT" == "true" ]]; then
+            echo "update_needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ ! "$LATEST" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Tag inesperado desde rclone/rclone: ${LATEST}" >&2
+            exit 1
+          fi
+
+          if [[ "$LATEST" == "$CURRENT" ]]; then
+            echo "update_needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Actualizar solo si LATEST > CURRENT
+          HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n1)"
+          if [[ "$HIGHEST" == "$LATEST" ]]; then
+            sed -i "s/^RCLONE_VERSION=.*/RCLONE_VERSION=${LATEST}/" native/rclone-android/rclone-version.env
+            echo "update_needed=true" >> "$GITHUB_OUTPUT"
+            echo "current_version=${CURRENT}" >> "$GITHUB_OUTPUT"
+            echo "latest_version=${LATEST}" >> "$GITHUB_OUTPUT"
+          else
+            echo "update_needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Crear Pull Request controlado de actualización
+        if: steps.check.outputs.update_needed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          commit-message: "chore(engine): actualizar rclone de ${{ steps.check.outputs.current_version }} a ${{ steps.check.outputs.latest_version }}"
+          branch: "chore/update-rclone-${{ steps.check.outputs.latest_version }}"
+          title: "Actualizar motor rclone a ${{ steps.check.outputs.latest_version }}"
+          body: |
+            Se ha detectado una nueva release estable oficial de `rclone/rclone`:
+
+            - Versión anterior: `${{ steps.check.outputs.current_version }}`
+            - Versión nueva: `${{ steps.check.outputs.latest_version }}`
+
+            Este PR actualiza `native/rclone-android/rclone-version.env` para que `KiwaSync Android Build` compile el nuevo `librclone.aar`, valide la alineación ELF de 16 KB y ejecute todas las pruebas antes de fusionar en `main`.
+          delete-branch: true

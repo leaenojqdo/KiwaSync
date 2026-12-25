@@ -1,24 +1,22 @@
 # Compilación nativa de `librclone.aar` para KiwaSync
 
-## Limitación del entorno de desarrollo en la nube
-El contenedor actual de compilación Android incluye JDK 21 y Android SDK (`platforms` y `build-tools`), pero **no dispone de compilador Go, `gomobile`, `clang` ni Android NDK**.
+## Fuente única de verdad
+La versión de `rclone` se centraliza en `native/rclone-android/rclone-version.env` (actualmente **`v1.76.1`**). Tanto Gradle (`BuildConfig.PINNED_RCLONE_VERSION`) como GitHub Actions leen este archivo.
 
-Por este motivo:
-1. En la **Etapa 1**, KiwaSync compila su arquitectura Kotlin/Compose, bóveda de seguridad (`AndroidKeyStore`) e interfaz `RcloneEngine` sin simular datos ni falsificar respuestas de rclone.
-2. El artefacto nativo oficial (`app/libs/librclone.aar`) se genera de forma reproducible mediante **GitLab CI/CD** (`.gitlab-ci.yml`) o en una estación local Linux/macOS usando `./native/rclone-android/build-librclone.sh`.
+## Parche mínimo documentado (`patches/kiwasync_env.go`)
+El paquete oficial `github.com/rclone/rclone/librclone/gomobile` no expone métodos para configurar variables de entorno del proceso Go antes de llamar a `RcloneInitialize()`.
+Durante la compilación, `build-librclone.sh` copia `patches/kiwasync_env.go` dentro de `librclone/gomobile/` añadiendo únicamente wrappers sobre `os.Setenv` / `os.Unsetenv` / `os.Getenv` con una lista blanca estricta (`RCLONE_CONFIG`, `RCLONE_CONFIG_PASS`, `RCLONE_ASK_PASSWORD`, `TMPDIR`, `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `GOMEMLIMIT`, etc.). No se mantiene una bifurcación completa de rclone.
 
-## Requisitos para compilar el motor nativo
-* Go compatible con la versión fijada en `rclone/go.mod` (p. ej. Go 1.24+).
-* Android NDK **r28 o superior** (requerido por la alineación ELF de 16 KB en Android 15+).
-* `gomobile` y `gobind` (`golang.org/x/mobile/cmd/...`).
-* `CGO_ENABLED=1` obligatorio para que Go use `getaddrinfo` de Bionic en Android y no falle la resolución DNS al faltar `/etc/resolv.conf`.
+## Requisitos de compilación
+* `go` compatible con la directiva `go X.Y` del `go.mod` de la release oficial de rclone (el script valida automáticamente esta condición y falla si Go es anterior).
+* Android NDK **28 o superior** (verificado por el script).
+* `CGO_ENABLED=1` (obligatorio en Android para usar el resolver DNS de Bionic).
+* Alineación ELF de **16 KB** (`-Wl,-z,max-page-size=16384`, verificada con `readelf -lW`).
+* Verificación de firmas Java (`javap`) contra `LibrcloneEngine.kt`.
 
-## Ejecución local
-```bash
-export ANDROID_SDK_ROOT=/ruta/a/android-sdk
-export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.0.13004108
-chmod +x native/rclone-android/build-librclone.sh
-./native/rclone-android/build-librclone.sh
-```
+## Automatización en GitHub Actions
+* `.github/workflows/android-build.yml`: Compila `librclone.aar`, ejecuta pruebas unitarias y de Robolectric, compila el APK debug (y release si existen los secrets de firma), verifica que `libgojni.so` está incluido en el APK y publica artefactos/releases.
+* `.github/workflows/rclone-auto-update.yml`: Consulta semanalmente las releases estables de `rclone/rclone` y abre un Pull Request controlado actualizando `rclone-version.env` si aparece una versión posterior.
 
-El script genera `app/libs/librclone.aar` (priorizando `android/arm64`) junto con su suma de verificación `app/libs/librclone.aar.sha256`.
+## Limitación del entorno local/sandbox de generación
+El entorno de ejecución actual carece de `go`, `gomobile`, Android NDK y credenciales de push a GitHub. El código fuente Android, el script nativo y los workflows de GitHub Actions están listos para ejecutarse en el runner de GitHub o en cualquier máquina Linux/macOS con Go + NDK 28+.

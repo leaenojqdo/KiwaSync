@@ -1,0 +1,508 @@
+package com.example.feature.remotes
+
+import android.content.Context
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.KiwaSyncContainer
+import com.example.core.security.LogSanitizer
+import com.example.core.transfer.ConflictPolicy
+import com.example.core.transfer.TransferDirection
+import com.example.core.transfer.TransferState
+import com.example.data.db.TransferTaskEntity
+import com.example.engine.EngineStatus
+import com.example.engine.FsInfo
+import com.example.engine.RcloneProvider
+import com.example.engine.RcloneProviderOption
+import com.example.engine.RemoteEntry
+import com.example.engine.RemoteQuota
+import com.example.worker.TransferWorker
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+@Immutable
+data class RemoteSummary(
+    val name: String,
+    val type: String,
+    val quota: RemoteQuota? = null,
+    val fsInfo: FsInfo? = null,
+    val testStatus: String? = null,
+)
+
+@Immutable
+data class WizardUiState(
+    val isEditing: Boolean = false,
+    val remoteName: String = "",
+    val selectedProvider: RcloneProvider? = null,
+    val showAdvanced: Boolean = false,
+    val fieldValues: Map<String, String> = emptyMap(),
+    val pendingStateToken: String = "",
+    val pendingOption: RcloneProviderOption? = null,
+    val pendingAnswer: String = "",
+    val oauthUrlDetected: String? = null,
+    val isSubmitting: Boolean = false,
+    val error: String? = null,
+)
+
+@Immutable
+data class BrowserUiState(
+    val remoteName: String,
+    val currentPath: String = "",
+    val entries: List<RemoteEntry> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null,
+)
+
+@Immutable
+data class RemotesUiState(
+    val engineStatus: EngineStatus = EngineStatus.Uninitialized,
+    val remotes: List<RemoteSummary> = emptyList(),
+    val providers: List<RcloneProvider> = emptyList(),
+    val providerFilter: String = "",
+    val isLoading: Boolean = false,
+    val message: String? = null,
+    val error: String? = null,
+    val showWizard: Boolean = false,
+    val wizard: WizardUiState = WizardUiState(),
+    val browser: BrowserUiState? = null,
+)
+
+class RemotesViewModel(
+    private val container: KiwaSyncContainer,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(RemotesUiState())
+    val uiState: StateFlow<RemotesUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            container.rcloneEngine.status.collect { eng ->
+                _uiState.update { it.copy(engineStatus = eng) }
+            }
+        }
+        refreshRemotesAndProviders()
+    }
+
+    fun refreshRemotesAndProviders() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            val eng = container.ensureEngineReady()
+            if (eng !is EngineStatus.Ready) {
+                _uiState.update {
+                    it.copy(
+                        engineStatus = eng,
+                        isLoading = false,
+                        remotes = emptyList(),
+                        providers = emptyList(),
+                    )
+                }
+                return@launch
+            }
+
+            val providersRes = container.rcClient.listProviders()
+            val dumpRes = container.rcClient.dumpConfig()
+            val namesRes = container.rcClient.listRemotes()
+
+            val providers = providersRes.getOrDefault(emptyList())
+            val dump = dumpRes.getOrDefault(emptyMap())
+            val names = namesRes.getOrDefault(emptyList())
+
+            val summaries = names.map { name ->
+                val type = dump[name]?.get("type").orEmpty().ifBlank { "desconocido" }
+                RemoteSummary(name = name, type = type)
+            }
+
+            val err = providersRes.exceptionOrNull()?.message
+                ?: namesRes.exceptionOrNull()?.message
+
+            _uiState.update {
+                it.copy(
+                    engineStatus = eng,
+                    providers = providers,
+                    remotes = summaries,
+                    isLoading = false,
+                    error = err?.let(LogSanitizer::sanitize),
+                )
+            }
+        }
+    }
+
+    fun setProviderFilter(query: String) {
+        _uiState.update { it.copy(providerFilter = query) }
+    }
+
+    fun openCreateWizard() {
+        _uiState.update {
+            it.copy(
+                showWizard = true,
+                wizard = WizardUiState(isEditing = false),
+            )
+        }
+    }
+
+    fun openEditWizard(summary: RemoteSummary) {
+        viewModelScope.launch {
+            val provider = _uiState.value.providers.firstOrNull {
+                it.name.equals(summary.type, ignoreCase = true) || it.prefix.equals(summary.type, ignoreCase = true)
+            }
+            val currentCfg = container.rcClient.getRemoteConfig(summary.name).getOrDefault(emptyMap())
+                .filterKeys { it != "type" }
+            _uiState.update {
+                it.copy(
+                    showWizard = true,
+                    wizard = WizardUiState(
+                        isEditing = true,
+                        remoteName = summary.name,
+                        selectedProvider = provider,
+                        fieldValues = currentCfg,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun closeWizard() {
+        _uiState.update { it.copy(showWizard = false, wizard = WizardUiState()) }
+    }
+
+    fun updateWizardName(name: String) {
+        _uiState.update { it.copy(wizard = it.wizard.copy(remoteName = name.trim())) }
+    }
+
+    fun selectWizardProvider(provider: RcloneProvider) {
+        _uiState.update {
+            it.copy(
+                wizard = it.wizard.copy(
+                    selectedProvider = provider,
+                    fieldValues = emptyMap(),
+                    pendingStateToken = "",
+                    pendingOption = null,
+                    oauthUrlDetected = null,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun toggleWizardAdvanced() {
+        _uiState.update { it.copy(wizard = it.wizard.copy(showAdvanced = !it.wizard.showAdvanced)) }
+    }
+
+    fun updateWizardField(key: String, value: String) {
+        _uiState.update {
+            it.copy(wizard = it.wizard.copy(fieldValues = it.wizard.fieldValues + (key to value)))
+        }
+    }
+
+    fun updateWizardAnswer(value: String) {
+        _uiState.update { it.copy(wizard = it.wizard.copy(pendingAnswer = value)) }
+    }
+
+    fun submitWizardStep() {
+        val w = _uiState.value.wizard
+        val cleanName = w.remoteName.trim()
+        if (cleanName.isBlank()) {
+            _uiState.update { it.copy(wizard = w.copy(error = "Introduce un nombre válido para el remoto.")) }
+            return
+        }
+        val provider = w.selectedProvider
+        if (!w.isEditing && provider == null) {
+            _uiState.update { it.copy(wizard = w.copy(error = "Selecciona un proveedor de rclone.")) }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(wizard = it.wizard.copy(isSubmitting = true, error = null)) }
+            val filteredParams = w.fieldValues.filterValues { it.isNotEmpty() }
+            val res = if (w.isEditing) {
+                container.rcClient.updateRemote(
+                    name = cleanName,
+                    parameters = filteredParams,
+                    nonInteractive = true,
+                    state = w.pendingStateToken.ifEmpty { null },
+                    result = if (w.pendingStateToken.isNotEmpty()) w.pendingAnswer else null,
+                )
+            } else {
+                container.rcClient.createRemote(
+                    name = cleanName,
+                    type = requireNotNull(provider).name,
+                    parameters = filteredParams,
+                    nonInteractive = true,
+                    state = w.pendingStateToken.ifEmpty { null },
+                    result = if (w.pendingStateToken.isNotEmpty()) w.pendingAnswer else null,
+                )
+            }
+
+            res.fold(
+                onSuccess = { resp ->
+                    if (resp.error.isNotBlank()) {
+                        _uiState.update {
+                            it.copy(
+                                wizard = it.wizard.copy(
+                                    isSubmitting = false,
+                                    error = LogSanitizer.sanitize(resp.error),
+                                ),
+                            )
+                        }
+                    } else if (resp.state.isNotBlank() && resp.option != null) {
+                        val urlMatch = Regex("""https?://[^\s"']+""").find(resp.option.help)?.value
+                        _uiState.update {
+                            it.copy(
+                                wizard = it.wizard.copy(
+                                    isSubmitting = false,
+                                    pendingStateToken = resp.state,
+                                    pendingOption = resp.option,
+                                    pendingAnswer = resp.option.defaultStr,
+                                    oauthUrlDetected = urlMatch,
+                                ),
+                            )
+                        }
+                    } else {
+                        container.appendLog("INFO", "Remotes", "Remoto guardado: $cleanName")
+                        _uiState.update {
+                            it.copy(
+                                showWizard = false,
+                                wizard = WizardUiState(),
+                                message = "Remoto '$cleanName' guardado correctamente.",
+                            )
+                        }
+                        refreshRemotesAndProviders()
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            wizard = it.wizard.copy(
+                                isSubmitting = false,
+                                error = LogSanitizer.sanitize(error.message ?: "Error al configurar remoto"),
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun openOAuthUrlInCustomTab(context: Context, url: String) {
+        val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        if (parsed.scheme != "https" && parsed.scheme != "http") return
+        runCatching {
+            CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, parsed)
+        }.onFailure { error ->
+            _uiState.update { it.copy(error = "No se pudo abrir Custom Tab: ${error.message}") }
+        }
+    }
+
+    fun testRemoteConnection(name: String) {
+        viewModelScope.launch {
+            val infoRes = container.rcClient.fsInfo(name)
+            val aboutRes = container.rcClient.about(name)
+            _uiState.update { state ->
+                val updated = state.remotes.map { r ->
+                    if (r.name != name) {
+                        r
+                    } else {
+                        r.copy(
+                            fsInfo = infoRes.getOrNull(),
+                            quota = aboutRes.getOrNull(),
+                            testStatus = infoRes.fold(
+                                onSuccess = { info ->
+                                    val hashes = if (info.hashes.isEmpty()) "sin hashes" else info.hashes.joinToString(",")
+                                    "Conectado · hashes: $hashes"
+                                },
+                                onFailure = { err -> "Error: ${LogSanitizer.sanitize(err.message ?: "fallo")}" },
+                            ),
+                        )
+                    }
+                }
+                state.copy(remotes = updated)
+            }
+        }
+    }
+
+    fun deleteRemote(name: String) {
+        viewModelScope.launch {
+            container.rcClient.deleteRemote(name).fold(
+                onSuccess = {
+                    container.appendLog("INFO", "Remotes", "Remoto eliminado: $name")
+                    _uiState.update {
+                        it.copy(
+                            message = "Remoto '$name' eliminado.",
+                            browser = if (it.browser?.remoteName == name) null else it.browser,
+                        )
+                    }
+                    refreshRemotesAndProviders()
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(error = LogSanitizer.sanitize(error.message ?: "Error al eliminar remoto")) }
+                },
+            )
+        }
+    }
+
+    fun openBrowser(remoteName: String, path: String = "") {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    browser = BrowserUiState(
+                        remoteName = remoteName,
+                        currentPath = path.trimStart('/'),
+                        isLoading = true,
+                    ),
+                )
+            }
+            container.rcClient.list(remoteName, path, recursive = false, showHash = false).fold(
+                onSuccess = { entries ->
+                    _uiState.update {
+                        it.copy(
+                            browser = BrowserUiState(
+                                remoteName = remoteName,
+                                currentPath = path.trimStart('/'),
+                                entries = entries,
+                                isLoading = false,
+                            ),
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            browser = BrowserUiState(
+                                remoteName = remoteName,
+                                currentPath = path.trimStart('/'),
+                                isLoading = false,
+                                error = LogSanitizer.sanitize(error.message ?: "No se pudo listar el directorio"),
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun closeBrowser() {
+        _uiState.update { it.copy(browser = null) }
+    }
+
+    fun createRemoteFolder(folderName: String) {
+        val browser = _uiState.value.browser ?: return
+        val clean = folderName.trim().trim('/')
+        if (clean.isBlank()) return
+        val target = if (browser.currentPath.isEmpty()) clean else "${browser.currentPath}/$clean"
+        viewModelScope.launch {
+            container.rcClient.mkdir(browser.remoteName, target).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(message = "Carpeta '$clean' creada.") }
+                    openBrowser(browser.remoteName, browser.currentPath)
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(error = LogSanitizer.sanitize(err.message ?: "Error al crear carpeta")) }
+                },
+            )
+        }
+    }
+
+    fun deleteRemoteEntry(entry: RemoteEntry) {
+        val browser = _uiState.value.browser ?: return
+        viewModelScope.launch {
+            val res = if (entry.isDir) {
+                container.rcClient.purge(browser.remoteName, entry.path)
+            } else {
+                container.rcClient.deleteFile(browser.remoteName, entry.path)
+            }
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(message = "'${entry.name}' eliminado del remoto.") }
+                    openBrowser(browser.remoteName, browser.currentPath)
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(error = LogSanitizer.sanitize(err.message ?: "No se pudo eliminar")) }
+                },
+            )
+        }
+    }
+
+    fun moveOrRenameEntry(entry: RemoteEntry, newRelativePath: String) {
+        val browser = _uiState.value.browser ?: return
+        val dst = newRelativePath.trim().trimStart('/')
+        if (dst.isBlank()) return
+        viewModelScope.launch {
+            val fs = com.example.engine.RcloneRcClient.normalizeFs(browser.remoteName)
+            container.rcClient.moveFile(fs, entry.path, fs, dst).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(message = "Movido a '$dst'.") }
+                    openBrowser(browser.remoteName, browser.currentPath)
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(error = LogSanitizer.sanitize(err.message ?: "No se pudo mover/renombrar")) }
+                },
+            )
+        }
+    }
+
+    fun copyEntryTo(entry: RemoteEntry, dstRemote: String, dstRelativePath: String) {
+        val browser = _uiState.value.browser ?: return
+        val dst = dstRelativePath.trim().trimStart('/')
+        if (dst.isBlank() || dstRemote.isBlank()) return
+        viewModelScope.launch {
+            val srcFs = com.example.engine.RcloneRcClient.normalizeFs(browser.remoteName)
+            val dstFs = com.example.engine.RcloneRcClient.normalizeFs(dstRemote)
+            container.rcClient.copyFile(srcFs, entry.path, dstFs, dst, async = false).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(message = "Copiado a $dstRemote:$dst.") }
+                    if (dstRemote == browser.remoteName) openBrowser(browser.remoteName, browser.currentPath)
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(error = LogSanitizer.sanitize(err.message ?: "No se pudo copiar")) }
+                },
+            )
+        }
+    }
+
+    fun queueDownloadToSafTree(context: Context, entry: RemoteEntry, targetTreeUri: Uri) {
+        val browser = _uiState.value.browser ?: return
+        viewModelScope.launch {
+            container.safBridge.persistTreePermission(targetTreeUri)
+            container.database.transferTaskDao().insert(
+                TransferTaskEntity(
+                    jobGroupId = "dl_${System.currentTimeMillis()}",
+                    direction = TransferDirection.REMOTE_TO_LOCAL.name,
+                    sourceUri = targetTreeUri.toString(),
+                    sourceName = entry.name,
+                    relativePath = entry.path,
+                    sourceSizeBytes = entry.size,
+                    sourceLastModified = System.currentTimeMillis(),
+                    remoteName = browser.remoteName,
+                    remotePath = entry.path,
+                    conflictPolicy = ConflictPolicy.RENAME.storageValue,
+                    deleteSourceAfterVerify = false,
+                    canSafDelete = false,
+                    state = TransferState.DISCOVERED.name,
+                ),
+            )
+            val prefs = container.preferencesRepository.preferences.first()
+            TransferWorker.enqueue(context, prefs)
+            _uiState.update { it.copy(message = "Descarga de '${entry.name}' añadida a la cola.") }
+        }
+    }
+
+    fun clearMessages() {
+        _uiState.update { it.copy(message = null, error = null) }
+    }
+
+    companion object {
+        fun factory(container: KiwaSyncContainer): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    RemotesViewModel(container) as T
+            }
+    }
+}
