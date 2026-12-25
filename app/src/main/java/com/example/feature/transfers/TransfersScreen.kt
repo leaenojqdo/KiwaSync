@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -467,6 +470,52 @@ private fun TaskCard(
     }
 }
 
+
+@Composable
+private fun RemoteDropdownField(
+    label: String,
+    selectedRemote: String,
+    availableRemotes: List<String>,
+    onRemoteSelected: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = selectedRemote,
+            onValueChange = {},
+            readOnly = true,
+            enabled = availableRemotes.isNotEmpty(),
+            label = { Text(label) },
+            placeholder = { Text(if (availableRemotes.isEmpty()) "No hay remotos importados" else "Seleccionar remoto") },
+            trailingIcon = {
+                IconButton(
+                    onClick = { expanded = !expanded },
+                    enabled = availableRemotes.isNotEmpty(),
+                ) {
+                    Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Mostrar remotos")
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.fillMaxWidth(0.92f),
+        ) {
+            availableRemotes.forEach { remote ->
+                DropdownMenuItem(
+                    text = { Text(remote) },
+                    onClick = {
+                        onRemoteSelected(remote)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun SafArchiveDialog(
     preview: SafScanPreview,
@@ -498,12 +547,11 @@ private fun SafArchiveDialog(
                     KiwaKeyValueRow("Con soporte borrado SAF", "${preview.deletableCount}/${preview.entries.size}", monoValue = true)
                 }
 
-                OutlinedTextField(
-                    value = remoteName,
-                    onValueChange = { remoteName = it },
-                    label = { Text("Remoto destino") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                RemoteDropdownField(
+                    label = "Remoto destino",
+                    selectedRemote = remoteName,
+                    availableRemotes = availableRemotes,
+                    onRemoteSelected = { remoteName = it },
                 )
                 OutlinedTextField(
                     value = subPath,
@@ -580,9 +628,19 @@ private fun SyncDialog(
                     "Siempre se ejecuta una vista previa (dry-run) y se aplica límite MaxDelete=50 antes de ejecutar cambios.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                OutlinedTextField(value = srcRemote, onValueChange = { srcRemote = it }, label = { Text("Remoto origen") }, singleLine = true)
+                RemoteDropdownField(
+                    label = "Remoto origen",
+                    selectedRemote = srcRemote,
+                    availableRemotes = availableRemotes,
+                    onRemoteSelected = { srcRemote = it },
+                )
                 OutlinedTextField(value = srcPath, onValueChange = { srcPath = it }, label = { Text("Ruta origen") }, singleLine = true)
-                OutlinedTextField(value = dstRemote, onValueChange = { dstRemote = it }, label = { Text("Remoto destino") }, singleLine = true)
+                RemoteDropdownField(
+                    label = "Remoto destino",
+                    selectedRemote = dstRemote,
+                    availableRemotes = availableRemotes,
+                    onRemoteSelected = { dstRemote = it },
+                )
                 OutlinedTextField(value = dstPath, onValueChange = { dstPath = it }, label = { Text("Ruta destino") }, singleLine = true)
                 preview?.let {
                     KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
