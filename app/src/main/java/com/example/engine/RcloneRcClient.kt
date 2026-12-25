@@ -33,6 +33,7 @@ data class RcloneProvider(
     val prefix: String,
     val description: String,
     val options: List<RcloneProviderOption>,
+    val hiddenFromConfigurator: Boolean = false,
 )
 
 @Immutable
@@ -126,14 +127,17 @@ class RcloneRcClient(
                         if (!option.hiddenFromConfigurator) add(option)
                     }
                 }
-                add(
-                    RcloneProvider(
-                        name = p.optString("Name"),
-                        prefix = p.optString("Prefix"),
-                        description = p.optString("Description"),
-                        options = opts,
-                    ),
-                )
+                // Hide uses the same visibility bit mask as backend options.
+                if ((p.optInt("Hide", 0) and 2) == 0) {
+                    add(
+                        RcloneProvider(
+                            name = p.optString("Name"),
+                            prefix = p.optString("Prefix"),
+                            description = p.optString("Description"),
+                            options = opts,
+                        ),
+                    )
+                }
             }
         }.sortedBy { it.name.lowercase() }
     }
