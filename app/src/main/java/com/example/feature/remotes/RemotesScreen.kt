@@ -670,14 +670,22 @@ private fun RcloneDynamicOptionField(
     providerName: String = "",
 ) {
     val p = KiwaTheme.palette
-    val choices = option.detailedExamples
-        .filter { example ->
-            example.provider.isBlank() ||
-                providerName.isBlank() ||
-                example.provider.split(',').any { it.trim().equals(providerName, ignoreCase = true) }
-        }
-        .map { it.value to it.help }
-        .ifEmpty { option.examples }
+    val choices = if (option.detailedExamples.isEmpty()) {
+        option.examples
+    } else {
+        option.detailedExamples.filter { example ->
+            val filter = example.provider.trim()
+            when {
+                filter.isBlank() || providerName.isBlank() -> true
+                filter.startsWith("!") -> filter.drop(1).split(',').none {
+                    it.trim().equals(providerName, ignoreCase = true)
+                }
+                else -> filter.split(',').any {
+                    it.trim().equals(providerName, ignoreCase = true)
+                }
+            }
+        }.map { it.value to it.help }
+    }
     val label = buildString {
         append(option.name)
         if (option.required) append(" *")
@@ -693,7 +701,7 @@ private fun RcloneDynamicOptionField(
         if (option.written) add("rclone puede actualizar este valor")
     }.joinToString(" · ")
 
-    if (option.exclusive && choices.isNotEmpty()) {
+    if (option.exclusive) {
         var expanded by remember(option.name, providerName) { mutableStateOf(false) }
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
@@ -710,8 +718,16 @@ private fun RcloneDynamicOptionField(
                         if (option.defaultStr.isNotBlank()) Text("Predeterminado: ${option.defaultStr}", style = MaterialTheme.typography.labelSmall)
                     }
                 },
+                supportingText = {
+                    Column {
+                        if (option.help.isNotBlank()) Text(option.help)
+                        if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.labelSmall)
+                        if (option.defaultStr.isNotBlank()) Text("Predeterminado: ${option.defaultStr}", style = MaterialTheme.typography.labelSmall)
+                        if (choices.isEmpty()) Text("rclone no ha proporcionado valores seleccionables para esta opción.", style = MaterialTheme.typography.labelSmall, color = p.statusWarning)
+                    }
+                },
                 trailingIcon = {
-                    IconButton(onClick = { expanded = true }) {
+                    IconButton(onClick = { expanded = true }, enabled = choices.isNotEmpty()) {
                         Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Mostrar opciones")
                     }
                 },
