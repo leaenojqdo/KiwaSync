@@ -583,16 +583,10 @@ private fun RemoteWizardDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    OutlinedTextField(
+                    RcloneDynamicOptionField(
+                        option = wizard.pendingOption,
                         value = wizard.pendingAnswer,
                         onValueChange = onAnswerChange,
-                        label = { Text(wizard.pendingOption.name) },
-                        visualTransformation = if (wizard.pendingOption.isPassword) {
-                            PasswordVisualTransformation()
-                        } else {
-                            VisualTransformation.None
-                        },
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
                     if (!wizard.isEditing) {
@@ -611,7 +605,7 @@ private fun RemoteWizardDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (wizard.selectedProvider == null) {
-                            filteredProviders.take(25).forEach { prov ->
+                            filteredProviders.forEach { prov ->
                                 KiwaRecessedWell(
                                     modifier = Modifier
                                         .fillMaxWidth()
