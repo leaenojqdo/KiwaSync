@@ -523,7 +523,7 @@ private fun SafArchiveDialog(
     onConfirm: (String, String, ConflictPolicy, Boolean, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var remoteName by remember { mutableStateOf(availableRemotes.firstOrNull().orEmpty()) }
+    var remoteName by remember(availableRemotes) { mutableStateOf(availableRemotes.firstOrNull().orEmpty()) }
     var subPath by remember { mutableStateOf(preview.displayName) }
     var conflictPolicy by remember { mutableStateOf(ConflictPolicy.SKIP) }
     var deleteAfterVerify by remember { mutableStateOf(false) } // Seguro por defecto: conservar original
@@ -614,9 +614,9 @@ private fun SyncDialog(
     onConfirmSync: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var srcRemote by remember { mutableStateOf(availableRemotes.firstOrNull().orEmpty()) }
+    var srcRemote by remember(availableRemotes) { mutableStateOf(availableRemotes.firstOrNull().orEmpty()) }
     var srcPath by remember { mutableStateOf("") }
-    var dstRemote by remember { mutableStateOf(availableRemotes.getOrNull(1) ?: availableRemotes.firstOrNull().orEmpty()) }
+    var dstRemote by remember(availableRemotes) { mutableStateOf(availableRemotes.getOrNull(1) ?: availableRemotes.firstOrNull().orEmpty()) }
     var dstPath by remember { mutableStateOf("") }
 
     AlertDialog(
