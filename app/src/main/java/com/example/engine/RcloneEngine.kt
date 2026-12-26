@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -81,6 +83,8 @@ class LibrcloneEngine(
     // Lifecycle operations take the write lock; independent RC calls take the read lock.
     // OAuth config/update waits for the browser callback while oauthstatus/oauthstop must run concurrently.
     private val lifecycleLock = ReentrantReadWriteLock()
+    // Keep ordinary RC work serialized, but let OAuth status/cancellation bypass this gate.
+    private val rpcMutex = Mutex()
     private val _status = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
     override val status: StateFlow<EngineStatus> = _status.asStateFlow()
 
@@ -275,18 +279,29 @@ class LibrcloneEngine(
 
     override suspend fun callRpc(method: String, inputJson: String): Result<RcCallResult> =
         withContext(Dispatchers.IO) {
-            lifecycleLock.read {
-                if (_status.value !is EngineStatus.Ready) {
-                    return@withLock Result.failure(
-                        IllegalStateException("Motor rclone no inicializado (${_status.value})"),
-                    )
+            // rclone config/update blocks until the OAuth browser callback arrives.
+            // These two RC methods must bypass rpcMutex or the OAuth flow deadlocks:
+            // config/oauthstatus cannot reveal the URL and config/oauthstop cannot cancel it.
+            val invoke = {
+                lifecycleLock.read {
+                    if (_status.value !is EngineStatus.Ready) {
+                        Result.failure(
+                            IllegalStateException("Motor rclone no inicializado (${_status.value})"),
+                        )
+                    } else {
+                        runCatching {
+                            invokeRpcLocked(method, inputJson)
+                        }.onFailure { error ->
+                            val cause = error.cause ?: error
+                            logSafe("ERROR", "RPC $method falló: ${LogSanitizer.sanitize(cause.message ?: "error")}")
+                        }
+                    }
                 }
-                runCatching {
-                    invokeRpcLocked(method, inputJson)
-                }.onFailure { error ->
-                    val cause = error.cause ?: error
-                    logSafe("ERROR", "RPC $method falló: ${LogSanitizer.sanitize(cause.message ?: "error")}")
-                }
+            }
+            if (method == "config/oauthstatus" || method == "config/oauthstop") {
+                invoke()
+            } else {
+                rpcMutex.withLock { invoke() }
             }
         }
 
