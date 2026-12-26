@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -138,16 +139,18 @@ fun ReconnectRemoteDialog(
                 state.oauthUrl?.let { url ->
                     KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "URL de autorización detectada (parámetros ocultos por seguridad):",
+                            text = "URL completa de autorización (selecciónala y cópiala si no se abre el navegador):",
                             style = MaterialTheme.typography.labelSmall,
                             color = p.textSecondary,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = OAuthFlowHelper.sanitizeOAuthDisplayUrl(url),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.accentAqua,
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = url,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.accentAqua,
+                            )
+                        }
                         Spacer(modifier = Modifier.height(8.dp))
                         KiwaTactileButton(
                             label = if (state.phase == ReconnectPhase.WAITING_OAUTH_BROWSER) {
