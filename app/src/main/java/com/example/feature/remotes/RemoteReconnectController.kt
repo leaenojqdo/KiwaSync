@@ -173,6 +173,8 @@ class RemoteReconnectController(
                         },
                         oauthUrl = if (isStartingLocalOAuth) null else it.oauthUrl,
                         oauthAutoOpened = if (isStartingLocalOAuth) false else it.oauthAutoOpened,
+                        oauthPollAttempts = if (isStartingLocalOAuth) 0 else it.oauthPollAttempts,
+                        oauthServerStatus = if (isStartingLocalOAuth) "consultando" else it.oauthServerStatus,
                         error = null,
                     )
                 }
@@ -291,9 +293,34 @@ class RemoteReconnectController(
                     return@launch
                 }
 
+                val attempt = _state.value.oauthPollAttempts + 1
+                _state.update { current ->
+                    if (!current.isActive) current else current.copy(oauthPollAttempts = attempt)
+                }
                 val statusRes = rcClient.getOAuthStatus()
                 statusRes.onSuccess { st ->
                     val url = st.authUrl
+                    if (url.isNullOrBlank()) {
+                        val detail = when (st.status.lowercase()) {
+                            "stopped" -> "rclone informa que el servidor OAuth todavía no está iniciado."
+                            "running" -> "rclone informa que el servidor está activo, pero todavía no entrega la URL."
+                            else -> "rclone informa estado '${st.status}'."
+                        }
+                        _state.update { current ->
+                            if (!current.isActive) current else current.copy(
+                                oauthServerStatus = st.status,
+                                statusMessage = "$detail Consulta RC #$attempt.",
+                                error = null,
+                            )
+                        }
+                        if (attempt == 1 || attempt % 5 == 0) {
+                            log("INFO", "OAuth '${_state.value.remoteName}': config/oauthstatus #$attempt -> ${st.status}; URL aún no disponible.")
+                        }
+                    } else {
+                        _state.update { current ->
+                            if (!current.isActive) current else current.copy(oauthServerStatus = st.status)
+                        }
+                    }
                     // Some rclone builds briefly report a transitional status while the
                     // local callback server is already publishing its URL. The URL is the
                     // decisive signal; do not require status == "running" as well.
@@ -324,14 +351,16 @@ class RemoteReconnectController(
                         // AUTHENTICATING and prevents the timeout from ever being reached.
                         _state.update { current ->
                             if (!current.isActive) current else current.copy(
-                                statusMessage = "rclone aún no publica la URL OAuth (consulta config/oauthstatus no disponible). Reintentando…",
+                                oauthServerStatus = "error",
+                                statusMessage = "Falló config/oauthstatus en la consulta #$attempt. Reintentando…",
                                 error = "No se pudo consultar config/oauthstatus: $safe",
                             )
                         }
                     } else {
                         _state.update { current ->
                             if (!current.isActive) current else current.copy(
-                                statusMessage = "Esperando la URL de autorización de rclone…",
+                                oauthServerStatus = "error",
+                                statusMessage = "Esperando la URL de autorización de rclone… Consulta RC #$attempt.",
                                 error = safe.takeIf { it.isNotBlank() },
                             )
                         }
