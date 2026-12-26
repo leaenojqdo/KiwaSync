@@ -7,6 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.KiwaSyncContainer
+import com.example.core.remote.RemotePathUtils
+import com.example.core.remote.SyncDiffCalculator
+import com.example.core.remote.SyncDiffPreview
 import com.example.core.saf.SafDocumentEntry
 import com.example.core.security.LogSanitizer
 import com.example.core.transfer.ConflictPolicy
@@ -16,7 +19,8 @@ import com.example.data.db.SafFolderEntity
 import com.example.data.db.TransferHistoryEntity
 import com.example.data.db.TransferTaskEntity
 import com.example.engine.EngineStatus
-import com.example.engine.RcloneRcClient
+import com.example.engine.RemoteEntry
+import com.example.feature.remotes.RemoteHealthStatus
 import com.example.worker.TransferWorker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -32,6 +36,20 @@ enum class TransfersTab(val label: String) {
     HISTORY("Historial"),
 }
 
+enum class TransferOperationMode(
+    val title: String,
+    val subtitle: String,
+) {
+    COPY_ONLY(
+        title = "Copiar a la nube",
+        subtitle = "Copia archivos del teléfono al remoto. Nunca elimina originales.",
+    ),
+    ARCHIVE_AND_FREE(
+        title = "Archivar y liberar espacio",
+        subtitle = "Copia verificada con opción de eliminar originales tras comprobar integridad.",
+    ),
+}
+
 @Immutable
 data class SafScanPreview(
     val treeUri: Uri,
@@ -39,14 +57,27 @@ data class SafScanPreview(
     val entries: List<SafDocumentEntry>,
     val totalBytes: Long,
     val deletableCount: Int,
+    val mode: TransferOperationMode = TransferOperationMode.COPY_ONLY,
 )
 
 @Immutable
 data class SyncPreviewState(
+    val srcRemote: String,
+    val srcPath: String,
+    val dstRemote: String,
+    val dstPath: String,
     val srcFs: String,
     val dstFs: String,
     val dryRunOutput: String,
+    val diffPreview: SyncDiffPreview? = null,
+    val dryRunDeletes: Int? = null,
+    val dryRunDeletedDirs: Int? = null,
+    val dryRunTransfers: Int? = null,
+    val dryRunChecks: Int? = null,
+    val dryRunErrors: Int? = null,
     val isRunning: Boolean = false,
+    val isReliable: Boolean = false,
+    val errorHealth: RemoteHealthStatus? = null,
 )
 
 @Immutable
@@ -118,6 +149,15 @@ class TransfersViewModel(
     init {
         refreshRemotes()
         refreshFolderPermissions()
+        viewModelScope.launch {
+            var lastSeen = container.configRevision.value
+            container.configRevision.collect { rev ->
+                if (rev != lastSeen) {
+                    lastSeen = rev
+                    refreshRemotes()
+                }
+            }
+        }
     }
 
     fun selectTab(tab: TransfersTab) {
@@ -133,6 +173,31 @@ class TransfersViewModel(
         }
     }
 
+    suspend fun listRemoteFolders(remoteName: String, path: String): Result<List<RemoteEntry>> {
+        val eng = container.ensureEngineReady()
+        if (eng !is EngineStatus.Ready) {
+            return Result.failure(
+                IllegalStateException(
+                    when (eng) {
+                        is EngineStatus.NotBundled -> "librclone.aar no está incluido en esta compilación."
+                        is EngineStatus.Error -> LogSanitizer.sanitize(eng.message)
+                        else -> "Motor rclone no inicializado."
+                    },
+                ),
+            )
+        }
+        val cleanRemote = RemotePathUtils.cleanRemoteName(remoteName)
+        val cleanPath = runCatching { RemotePathUtils.normalizeRelativePath(path) }.getOrElse {
+            return Result.failure(it)
+        }
+        return container.rcClient.list(
+            fs = RemotePathUtils.normalizeFsForList(cleanRemote),
+            remotePath = cleanPath,
+            recursive = false,
+            showHash = false,
+        )
+    }
+
     fun refreshFolderPermissions() {
         viewModelScope.launch {
             val folders = db.safFolderDao().observeAll().first()
@@ -146,9 +211,9 @@ class TransfersViewModel(
     }
 
     /**
-     * Step 1 of safe local storage liberation: persist SAF permission & scan files without deleting anything.
+     * Scans a SAF folder without deleting anything and prepares either COPY_ONLY or ARCHIVE_AND_FREE flow.
      */
-    fun onSafTreeSelected(treeUri: Uri) {
+    fun onSafTreeSelected(treeUri: Uri, mode: TransferOperationMode = TransferOperationMode.COPY_ONLY) {
         viewModelScope.launch {
             busyFlow.value = true
             errorFlow.value = null
@@ -170,6 +235,7 @@ class TransfersViewModel(
                         entries = entries,
                         totalBytes = total,
                         deletableCount = deletable,
+                        mode = mode,
                     )
                     refreshRemotes()
                 },
@@ -182,7 +248,12 @@ class TransfersViewModel(
     }
 
     fun scanExistingFolder(folder: SafFolderEntity) {
-        onSafTreeSelected(Uri.parse(folder.treeUri))
+        val mode = if (folder.deleteAfterVerify) {
+            TransferOperationMode.ARCHIVE_AND_FREE
+        } else {
+            TransferOperationMode.COPY_ONLY
+        }
+        onSafTreeSelected(Uri.parse(folder.treeUri), mode)
     }
 
     fun revokeFolder(folder: SafFolderEntity) {
@@ -199,7 +270,7 @@ class TransfersViewModel(
 
     /**
      * Enqueues all scanned SAF files into Room with persistent state DISCOVERED and starts WorkManager.
-     * Enforces explicit conflict policy and verification-before-delete flags.
+     * Enforces that COPY_ONLY NEVER deletes source originals.
      */
     fun enqueueArchiveJob(
         context: Context,
@@ -210,12 +281,22 @@ class TransfersViewModel(
         deleteAfterVerify: Boolean,
         verifyWithHash: Boolean,
     ) {
-        val cleanRemote = remoteName.trim()
+        val cleanRemote = RemotePathUtils.cleanRemoteName(remoteName)
         if (cleanRemote.isBlank()) {
-            errorFlow.value = "Selecciona un remoto destino válido antes de archivar."
+            errorFlow.value = "Selecciona una nube de destino válida."
             return
         }
-        val cleanSub = remoteSubPath.trim().trim('/')
+        val cleanSub = runCatching { RemotePathUtils.normalizeRelativePath(remoteSubPath) }.getOrElse { err ->
+            errorFlow.value = err.message ?: "Ruta de destino no válida."
+            return
+        }
+        // Safety invariant: COPY_ONLY can NEVER delete local originals.
+        val effectiveDeleteAfterVerify = if (preview.mode == TransferOperationMode.COPY_ONLY) {
+            false
+        } else {
+            deleteAfterVerify
+        }
+
         viewModelScope.launch {
             busyFlow.value = true
             errorFlow.value = null
@@ -227,19 +308,23 @@ class TransfersViewModel(
                     remoteName = cleanRemote,
                     remoteSubPath = cleanSub,
                     conflictPolicy = conflictPolicy.storageValue,
-                    deleteAfterVerify = deleteAfterVerify,
+                    deleteAfterVerify = effectiveDeleteAfterVerify,
                     verifyWithHash = verifyWithHash,
                     hasPermission = true,
                     lastScannedAt = System.currentTimeMillis(),
                 ),
             )
 
-            val groupId = "archive_${System.currentTimeMillis()}"
+            val groupId = if (effectiveDeleteAfterVerify) {
+                "archive_${System.currentTimeMillis()}"
+            } else {
+                "copy_${System.currentTimeMillis()}"
+            }
             var insertedCount = 0
             var skippedDupes = 0
 
             for (doc in preview.entries) {
-                val targetPath = if (cleanSub.isEmpty()) doc.relativePath else "$cleanSub/${doc.relativePath}"
+                val targetPath = RemotePathUtils.joinRemotePath(cleanSub, doc.relativePath)
                 val existing = db.transferTaskDao().findDuplicateActiveOrDone(doc.uri, cleanRemote, targetPath)
                 if (existing != null) {
                     skippedDupes++
@@ -257,7 +342,7 @@ class TransfersViewModel(
                         remoteName = cleanRemote,
                         remotePath = targetPath,
                         conflictPolicy = conflictPolicy.storageValue,
-                        deleteSourceAfterVerify = deleteAfterVerify,
+                        deleteSourceAfterVerify = effectiveDeleteAfterVerify,
                         canSafDelete = doc.canDelete,
                         state = TransferState.DISCOVERED.name,
                         safFolderTreeUri = treeStr,
@@ -267,13 +352,19 @@ class TransfersViewModel(
             }
 
             scanPreviewFlow.value = null
+            val displayDest = RemotePathUtils.formatRemoteDisplayPath(cleanRemote, cleanSub)
             if (insertedCount > 0) {
                 val prefs = container.preferencesRepository.preferences.first()
                 TransferWorker.enqueue(context, prefs)
-                noticeFlow.value = if (skippedDupes > 0) {
-                    "$insertedCount archivos en cola ($skippedDupes ya registrados)."
+                val modeDesc = if (effectiveDeleteAfterVerify) {
+                    "archivar y eliminar solo tras verificar"
                 } else {
-                    "$insertedCount archivos añadidos a la cola segura de KiwaSync."
+                    "copiar sin eliminar originales"
+                }
+                noticeFlow.value = if (skippedDupes > 0) {
+                    "$insertedCount archivos en cola → $displayDest ($modeDesc · $skippedDupes ya registrados)."
+                } else {
+                    "$insertedCount archivos en cola → $displayDest ($modeDesc)."
                 }
                 tabFlow.value = TransfersTab.QUEUE
             } else {
@@ -319,41 +410,205 @@ class TransfersViewModel(
     }
 
     /**
-     * Mandatory dry-run preview before any destructive unidirectional sync.
+     * Mandatory preview before unidirectional `sync/sync`.
+     * Uses real recursive `operations/list` diff PLUS real `sync/sync` with `DryRun=true`
+     * on a unique stats group. If either step fails, marks preview as NOT reliable.
      */
     fun runSyncDryRun(srcRemote: String, srcPath: String, dstRemote: String, dstPath: String) {
-        val srcFs = "${RcloneRcClient.normalizeFs(srcRemote)}${srcPath.trim('/')}"
-        val dstFs = "${RcloneRcClient.normalizeFs(dstRemote)}${dstPath.trim('/')}"
+        val cleanSrcRemote = RemotePathUtils.cleanRemoteName(srcRemote)
+        val cleanDstRemote = RemotePathUtils.cleanRemoteName(dstRemote)
+        if (cleanSrcRemote.isBlank() || cleanDstRemote.isBlank()) {
+            syncPreviewFlow.value = SyncPreviewState(
+                srcRemote = cleanSrcRemote,
+                srcPath = srcPath,
+                dstRemote = cleanDstRemote,
+                dstPath = dstPath,
+                srcFs = "",
+                dstFs = "",
+                dryRunOutput = "Selecciona tanto la nube de origen como la nube de destino.",
+                isRunning = false,
+                isReliable = false,
+            )
+            return
+        }
+
+        val srcFs = runCatching { RemotePathUtils.buildRcloneFs(cleanSrcRemote, srcPath) }.getOrElse { err ->
+            syncPreviewFlow.value = SyncPreviewState(
+                srcRemote = cleanSrcRemote,
+                srcPath = srcPath,
+                dstRemote = cleanDstRemote,
+                dstPath = dstPath,
+                srcFs = "",
+                dstFs = "",
+                dryRunOutput = "Carpeta de origen no válida: ${err.message}",
+                isRunning = false,
+                isReliable = false,
+            )
+            return
+        }
+        val dstFs = runCatching { RemotePathUtils.buildRcloneFs(cleanDstRemote, dstPath) }.getOrElse { err ->
+            syncPreviewFlow.value = SyncPreviewState(
+                srcRemote = cleanSrcRemote,
+                srcPath = srcPath,
+                dstRemote = cleanDstRemote,
+                dstPath = dstPath,
+                srcFs = srcFs,
+                dstFs = "",
+                dryRunOutput = "Carpeta de destino no válida: ${err.message}",
+                isRunning = false,
+                isReliable = false,
+            )
+            return
+        }
+
+        if (srcFs == dstFs) {
+            syncPreviewFlow.value = SyncPreviewState(
+                srcRemote = cleanSrcRemote,
+                srcPath = srcPath,
+                dstRemote = cleanDstRemote,
+                dstPath = dstPath,
+                srcFs = srcFs,
+                dstFs = dstFs,
+                dryRunOutput = "El origen y el destino son idénticos. Elige carpetas o nubes distintas.",
+                isRunning = false,
+                isReliable = false,
+            )
+            return
+        }
+
+        val srcDisplay = RemotePathUtils.formatRemoteDisplayPath(cleanSrcRemote, srcPath)
+        val dstDisplay = RemotePathUtils.formatRemoteDisplayPath(cleanDstRemote, dstPath)
+
         viewModelScope.launch {
-            syncPreviewFlow.value = SyncPreviewState(srcFs = srcFs, dstFs = dstFs, dryRunOutput = "Ejecutando vista previa (dry-run)…", isRunning = true)
+            syncPreviewFlow.value = SyncPreviewState(
+                srcRemote = cleanSrcRemote,
+                srcPath = srcPath,
+                dstRemote = cleanDstRemote,
+                dstPath = dstPath,
+                srcFs = srcFs,
+                dstFs = dstFs,
+                dryRunOutput = "Calculando diferencias reales y ejecutando dry-run en rclone…",
+                isRunning = true,
+                isReliable = false,
+            )
+
+            val srcListRes = container.rcClient.list(srcFs, "", recursive = true, showHash = false)
+            if (srcListRes.isFailure) {
+                val err = srcListRes.exceptionOrNull()
+                val safe = LogSanitizer.sanitize(err?.message ?: "error al listar origen")
+                val health = RemotePathUtils.classifyListError(err, safe)
+                syncPreviewFlow.value = SyncPreviewState(
+                    srcRemote = cleanSrcRemote,
+                    srcPath = srcPath,
+                    dstRemote = cleanDstRemote,
+                    dstPath = dstPath,
+                    srcFs = srcFs,
+                    dstFs = dstFs,
+                    dryRunOutput = "Previsualización no fiable: no se pudo listar $srcDisplay (${health.label}).\n$safe",
+                    isRunning = false,
+                    isReliable = false,
+                    errorHealth = health,
+                )
+                return@launch
+            }
+
+            val dstListRes = container.rcClient.list(dstFs, "", recursive = true, showHash = false)
+            if (dstListRes.isFailure) {
+                val err = dstListRes.exceptionOrNull()
+                val safe = LogSanitizer.sanitize(err?.message ?: "error al listar destino")
+                val health = RemotePathUtils.classifyListError(err, safe)
+                syncPreviewFlow.value = SyncPreviewState(
+                    srcRemote = cleanSrcRemote,
+                    srcPath = srcPath,
+                    dstRemote = cleanDstRemote,
+                    dstPath = dstPath,
+                    srcFs = srcFs,
+                    dstFs = dstFs,
+                    dryRunOutput = "Previsualización no fiable: no se pudo listar $dstDisplay (${health.label}).\n$safe",
+                    isRunning = false,
+                    isReliable = false,
+                    errorHealth = health,
+                )
+                return@launch
+            }
+
+            val diff = SyncDiffCalculator.compute(
+                srcEntries = srcListRes.getOrThrow(),
+                dstEntries = dstListRes.getOrThrow(),
+            )
+
+            // Use a unique stats group per dry-run so rclone never mixes stale errors/counts.
+            val dryRunGroup = "kiwa_sync_dryrun_${System.currentTimeMillis()}"
             val res = container.rcClient.syncDir(
                 srcFs = srcFs,
                 dstFs = dstFs,
                 dryRun = true,
-                maxDelete = 50,
-                group = "kiwa_sync_dryrun",
+                maxDelete = DEFAULT_SYNC_MAX_DELETE,
+                group = dryRunGroup,
                 async = false,
             )
+
             syncPreviewFlow.value = res.fold(
                 onSuccess = { handle ->
-                    val stats = container.rcClient.getCoreStats("kiwa_sync_dryrun").getOrNull()
-                    val summary = if (stats != null) {
-                        "Dry-run completado (job #${handle.jobId}):\n" +
-                            "Transferencias estimadas: ${stats.totalTransfers}\n" +
-                            "Comprobaciones: ${stats.checks}\n" +
-                            "Errores: ${stats.errors}\n" +
-                            "Confirma solo si estás seguro de aplicar estos cambios."
-                    } else {
-                        "Vista previa completada correctamente sin modificar archivos."
+                    val stats = container.rcClient.getCoreStats(dryRunGroup).getOrNull()
+                    val reliable = stats == null || stats.errors == 0
+                    val summary = buildString {
+                        append("Vista previa real completada (job #${handle.jobId}).\n")
+                        append("Origen: $srcDisplay\n")
+                        append("Destino: $dstDisplay\n")
+                        append("Copiar nuevos: ${diff.toCopy.size} · Revisar/actualizar: ${diff.toUpdateOrCheck.size}\n")
+                        append("Archivos a ELIMINAR en destino: ${diff.toDelete.size}")
+                        if (stats != null) {
+                            append(" (stats dry-run: deletes=${stats.deletes}, deletedDirs=${stats.deletedDirs}, errors=${stats.errors})")
+                        }
+                        if (!reliable) {
+                            append("\nADVERTENCIA: rclone registró errores en el dry-run; esta vista previa NO es fiable.")
+                        }
+                        append("\nNota: MaxDelete=$DEFAULT_SYNC_MAX_DELETE NO impide perder hasta $DEFAULT_SYNC_MAX_DELETE archivos.")
                     }
-                    SyncPreviewState(srcFs = srcFs, dstFs = dstFs, dryRunOutput = summary, isRunning = false)
-                },
-                onFailure = { err ->
                     SyncPreviewState(
+                        srcRemote = cleanSrcRemote,
+                        srcPath = srcPath,
+                        dstRemote = cleanDstRemote,
+                        dstPath = dstPath,
                         srcFs = srcFs,
                         dstFs = dstFs,
-                        dryRunOutput = "Error en vista previa: ${LogSanitizer.sanitize(err.message ?: "fallo")}",
+                        dryRunOutput = summary,
+                        diffPreview = diff.copy(
+                            isReliable = reliable,
+                            reliabilityNote = if (reliable) {
+                                diff.reliabilityNote
+                            } else {
+                                "rclone notificó errores durante el dry-run; no puede garantizarse que sea seguro."
+                            },
+                        ),
+                        dryRunDeletes = stats?.deletes,
+                        dryRunDeletedDirs = stats?.deletedDirs,
+                        dryRunTransfers = stats?.totalTransfers,
+                        dryRunChecks = stats?.checks,
+                        dryRunErrors = stats?.errors,
                         isRunning = false,
+                        isReliable = reliable,
+                    )
+                },
+                onFailure = { err ->
+                    val safe = LogSanitizer.sanitize(err.message ?: "fallo")
+                    val health = RemotePathUtils.classifyListError(err, safe)
+                    SyncPreviewState(
+                        srcRemote = cleanSrcRemote,
+                        srcPath = srcPath,
+                        dstRemote = cleanDstRemote,
+                        dstPath = dstPath,
+                        srcFs = srcFs,
+                        dstFs = dstFs,
+                        dryRunOutput = "Previsualización no fiable: el dry-run de rclone falló (${health.label}).\n$safe",
+                        diffPreview = diff.copy(
+                            isReliable = false,
+                            reliabilityNote = "El dry-run de rclone falló; no se recomienda ejecutar sync/sync.",
+                        ),
+                        isRunning = false,
+                        isReliable = false,
+                        errorHealth = health,
                     )
                 },
             )
@@ -362,19 +617,22 @@ class TransfersViewModel(
 
     fun confirmAndExecuteSync(srcFs: String, dstFs: String) {
         viewModelScope.launch {
+            val execGroup = "kiwa_sync_exec_${System.currentTimeMillis()}"
             val res = container.rcClient.syncDir(
                 srcFs = srcFs,
                 dstFs = dstFs,
                 dryRun = false,
-                maxDelete = 50,
-                group = "kiwa_sync_exec",
+                maxDelete = DEFAULT_SYNC_MAX_DELETE,
+                group = execGroup,
                 async = true,
             )
             syncPreviewFlow.value = null
             res.fold(
                 onSuccess = { handle ->
-                    container.appendLog("INFO", "Sync", "Sincronización iniciada (job #${handle.jobId}): $srcFs → $dstFs")
-                    noticeFlow.value = "Sincronización iniciada en rclone (job #${handle.jobId})."
+                    val srcDisplay = RemotePathUtils.formatRemoteDisplayFromFs(srcFs)
+                    val dstDisplay = RemotePathUtils.formatRemoteDisplayFromFs(dstFs)
+                    container.appendLog("INFO", "Sync", "Sincronización unidireccional iniciada (job #${handle.jobId}): $srcDisplay → $dstDisplay")
+                    noticeFlow.value = "Sincronización iniciada (job #${handle.jobId}): $srcDisplay → $dstDisplay"
                 },
                 onFailure = { err ->
                     errorFlow.value = LogSanitizer.sanitize(err.message ?: "No se pudo iniciar la sincronización")
@@ -400,6 +658,8 @@ class TransfersViewModel(
     )
 
     companion object {
+        const val DEFAULT_SYNC_MAX_DELETE = 50
+
         fun factory(container: KiwaSyncContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

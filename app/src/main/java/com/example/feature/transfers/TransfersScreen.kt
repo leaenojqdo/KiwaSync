@@ -12,17 +12,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CleaningServices
-import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Pause
@@ -30,15 +26,10 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.remote.RemotePathUtils
 import com.example.core.transfer.ConflictPolicy
 import com.example.core.transfer.TransferState
 import com.example.core.ui.FormatUtils
@@ -76,15 +68,16 @@ fun TransfersScreen(
     val p = KiwaTheme.palette
     val context = LocalContext.current
 
+    var pendingSafMode by remember { mutableStateOf(TransferOperationMode.COPY_ONLY) }
+    var showSyncDialog by remember { mutableStateOf(false) }
+
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri: Uri? ->
         if (uri != null) {
-            viewModel.onSafTreeSelected(uri)
+            viewModel.onSafTreeSelected(uri, pendingSafMode)
         }
     }
-
-    var showSyncDialog by remember { mutableStateOf(false) }
 
     val tabOptions = listOf(
         SegmentedOption(TransfersTab.QUEUE, "Cola (${state.tasks.size})", "transfers_tab_queue"),
@@ -112,12 +105,12 @@ fun TransfersScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Liberar espacio y traspasos",
+                                text = "Traspasos",
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = p.textPrimary,
                             )
                             Text(
-                                text = "Verificación obligatoria antes de eliminar originales SAF",
+                                text = "Elige claramente entre copiar, archivar con borrado verificado o sincronizar.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.textSecondary,
                             )
@@ -128,59 +121,11 @@ fun TransfersScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        KiwaTactileButton(
-                            label = "Elegir carpeta SAF",
-                            icon = Icons.Outlined.CreateNewFolder,
-                            onClick = { folderPickerLauncher.launch(null) },
-                            primary = true,
-                            testTag = "pick_saf_folder_button",
-                            modifier = Modifier.weight(1f),
-                        )
-                        KiwaTactileButton(
-                            label = "Sync (dry-run)",
-                            icon = Icons.Outlined.Sync,
-                            onClick = { showSyncDialog = true },
-                            primary = false,
-                            enabled = state.engineStatus is EngineStatus.Ready,
-                            testTag = "open_sync_dialog_button",
-                            modifier = Modifier.weight(0.85f),
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        KiwaTactileButton(
-                            label = "Reanudar cola",
-                            icon = Icons.Outlined.PlayArrow,
-                            onClick = { viewModel.startQueueWorker(context) },
-                            primary = false,
-                            enabled = state.engineStatus is EngineStatus.Ready && state.tasks.isNotEmpty(),
-                            modifier = Modifier.weight(1f),
-                        )
-                        KiwaTactileButton(
-                            label = "Pausar",
-                            icon = Icons.Outlined.Pause,
-                            onClick = { viewModel.cancelQueueWorker(context) },
-                            primary = false,
-                            modifier = Modifier.weight(0.65f),
-                        )
-                    }
-
                     if (state.engineStatus is EngineStatus.NotBundled) {
                         Spacer(modifier = Modifier.height(10.dp))
                         KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "Puedes explorar y preparar carpetas SAF desde ya; la subida y verificación remota real se ejecutará cuando app/libs/librclone.aar esté enlazado en la compilación.",
+                                text = "Puedes explorar y preparar carpetas SAF desde ya; la subida, verificación y sincronización real se ejecutarán cuando app/libs/librclone.aar esté enlazado.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.statusWarning,
                             )
@@ -202,6 +147,85 @@ fun TransfersScreen(
                 }
             }
 
+            // A. Copy only (SAF -> cloud, never deletes)
+            item(key = "op_copy") {
+                OperationCard(
+                    title = "A. Copiar a la nube",
+                    badge = "Sin borrar origen",
+                    badgeTone = StatusTone.SUCCESS,
+                    description = "Selecciona una carpeta local del teléfono (SAF) y una carpeta del remoto. Copia y verifica integridad sin eliminar nada del dispositivo.",
+                    actionLabel = "Copiar carpeta a la nube",
+                    actionIcon = Icons.Outlined.CloudUpload,
+                    primary = true,
+                    enabled = true,
+                    testTag = "copy_to_cloud_button",
+                    onAction = {
+                        pendingSafMode = TransferOperationMode.COPY_ONLY
+                        folderPickerLauncher.launch(null)
+                    },
+                )
+            }
+
+            // B. Archive and free space (SAF -> cloud, optional delete OFF by default)
+            item(key = "op_archive") {
+                OperationCard(
+                    title = "B. Archivar y liberar espacio",
+                    badge = "Borrado opcional",
+                    badgeTone = StatusTone.WARNING,
+                    description = "Copia verificada desde SAF. El borrado de originales está desactivado por defecto y solo ocurre si todas las comprobaciones tienen éxito.",
+                    actionLabel = "Archivar carpeta SAF",
+                    actionIcon = Icons.Outlined.VerifiedUser,
+                    primary = false,
+                    enabled = true,
+                    testTag = "pick_saf_folder_button",
+                    onAction = {
+                        pendingSafMode = TransferOperationMode.ARCHIVE_AND_FREE
+                        folderPickerLauncher.launch(null)
+                    },
+                )
+            }
+
+            // C. Remote-to-remote sync (advanced, unidirectional, potentially destructive)
+            item(key = "op_sync") {
+                OperationCard(
+                    title = "C. Sincronizar entre remotos",
+                    badge = "Avanzada · sync/sync",
+                    badgeTone = StatusTone.DANGER,
+                    description = "Sincronización unidireccional de una nube a otra. Puede eliminar archivos de la nube de destino que no existan en la nube de origen. Requiere vista previa antes de ejecutar.",
+                    actionLabel = "Configurar sincronización",
+                    actionIcon = Icons.Outlined.Sync,
+                    primary = false,
+                    enabled = state.engineStatus is EngineStatus.Ready,
+                    testTag = "open_sync_dialog_button",
+                    onAction = { showSyncDialog = true },
+                )
+            }
+
+            item(key = "queue_controls") {
+                KiwaPanel(contentPadding = PaddingValues(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        KiwaTactileButton(
+                            label = "Reanudar cola",
+                            icon = Icons.Outlined.PlayArrow,
+                            onClick = { viewModel.startQueueWorker(context) },
+                            primary = false,
+                            enabled = state.engineStatus is EngineStatus.Ready && state.tasks.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        KiwaTactileButton(
+                            label = "Pausar",
+                            icon = Icons.Outlined.Pause,
+                            onClick = { viewModel.cancelQueueWorker(context) },
+                            primary = false,
+                            modifier = Modifier.weight(0.7f),
+                        )
+                    }
+                }
+            }
+
             item(key = "tabs") {
                 KiwaSegmentedControl(
                     options = tabOptions,
@@ -217,7 +241,7 @@ fun TransfersScreen(
                             KiwaPanel {
                                 Text("La cola persistente está vacía.", style = MaterialTheme.typography.titleMedium, color = p.textPrimary)
                                 Text(
-                                    "Selecciona una carpeta local con SAF para analizar archivos y planificar una transferencia verificada.",
+                                    "Usa «Copiar a la nube» o «Archivar y liberar espacio» para añadir archivos con verificación.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = p.textSecondary,
                                 )
@@ -265,7 +289,7 @@ fun TransfersScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(folder.displayName, style = MaterialTheme.typography.titleMedium, color = p.textPrimary)
                                         Text(
-                                            "Destino: ${folder.remoteName}:${folder.remoteSubPath}",
+                                            "Destino: ${RemotePathUtils.formatRemoteDisplayPath(folder.remoteName, folder.remoteSubPath)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = p.textSecondary,
                                         )
@@ -286,7 +310,7 @@ fun TransfersScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     KiwaTactileButton(
-                                        label = "Analizar y archivar",
+                                        label = if (folder.deleteAfterVerify) "Analizar y archivar" else "Analizar y copiar",
                                         icon = Icons.Outlined.FolderOpen,
                                         onClick = { viewModel.scanExistingFolder(folder) },
                                         primary = false,
@@ -335,7 +359,7 @@ fun TransfersScreen(
                                     KiwaStatusBadge(label = h.finalState, tone = tone)
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text(h.destination, style = MaterialTheme.typography.labelSmall, color = p.textSecondary)
+                                Text(RemotePathUtils.formatRemoteDisplayFromFs(h.destination), style = MaterialTheme.typography.labelSmall, color = p.textSecondary)
                                 h.verificationMethod?.let {
                                     Text("Verificación: $it", style = MaterialTheme.typography.labelSmall, color = p.accentAqua)
                                 }
@@ -358,9 +382,10 @@ fun TransfersScreen(
     }
 
     state.scanPreview?.let { preview ->
-        SafArchiveDialog(
+        SafTransferDialog(
             preview = preview,
             availableRemotes = state.availableRemotes,
+            onListRemoteFolders = viewModel::listRemoteFolders,
             onConfirm = { remoteName, subPath, policy, deleteAfterVerify, verifyHash ->
                 viewModel.enqueueArchiveJob(context, preview, remoteName, subPath, policy, deleteAfterVerify, verifyHash)
             },
@@ -369,10 +394,12 @@ fun TransfersScreen(
     }
 
     if (showSyncDialog) {
-        SyncDialog(
+        SyncRemotesDialog(
             availableRemotes = state.availableRemotes,
             preview = state.syncPreview,
+            onListRemoteFolders = viewModel::listRemoteFolders,
             onRunDryRun = viewModel::runSyncDryRun,
+            onInvalidatePreview = viewModel::dismissSyncPreview,
             onConfirmSync = { src, dst ->
                 viewModel.confirmAndExecuteSync(src, dst)
                 showSyncDialog = false
@@ -381,6 +408,54 @@ fun TransfersScreen(
                 viewModel.dismissSyncPreview()
                 showSyncDialog = false
             },
+        )
+    }
+}
+
+@Composable
+private fun OperationCard(
+    title: String,
+    badge: String,
+    badgeTone: StatusTone,
+    description: String,
+    actionLabel: String,
+    actionIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    primary: Boolean,
+    enabled: Boolean,
+    testTag: String,
+    onAction: () -> Unit,
+) {
+    val p = KiwaTheme.palette
+    KiwaPanel {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = p.textPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            KiwaStatusBadge(label = badge, tone = badgeTone)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = p.textSecondary,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        KiwaTactileButton(
+            label = actionLabel,
+            icon = actionIcon,
+            onClick = onAction,
+            primary = primary,
+            enabled = enabled,
+            testTag = testTag,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -421,7 +496,7 @@ private fun TaskCard(
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            "${task.remoteName}:${task.remotePath}",
+            RemotePathUtils.formatRemoteDisplayPath(task.remoteName, task.remotePath),
             style = MaterialTheme.typography.labelSmall,
             color = p.textSecondary,
         )
@@ -468,203 +543,4 @@ private fun TaskCard(
             )
         }
     }
-}
-
-
-@Composable
-private fun RemoteDropdownField(
-    label: String,
-    selectedRemote: String,
-    availableRemotes: List<String>,
-    onRemoteSelected: (String) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = selectedRemote,
-            onValueChange = {},
-            readOnly = true,
-            enabled = availableRemotes.isNotEmpty(),
-            label = { Text(label) },
-            placeholder = { Text(if (availableRemotes.isEmpty()) "No hay remotos importados" else "Seleccionar remoto") },
-            trailingIcon = {
-                IconButton(
-                    onClick = { expanded = !expanded },
-                    enabled = availableRemotes.isNotEmpty(),
-                ) {
-                    Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Mostrar remotos")
-                }
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.fillMaxWidth(0.92f),
-        ) {
-            availableRemotes.forEach { remote ->
-                DropdownMenuItem(
-                    text = { Text(remote) },
-                    onClick = {
-                        onRemoteSelected(remote)
-                        expanded = false
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SafArchiveDialog(
-    preview: SafScanPreview,
-    availableRemotes: List<String>,
-    onConfirm: (String, String, ConflictPolicy, Boolean, Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var remoteName by remember(availableRemotes) { mutableStateOf(availableRemotes.firstOrNull().orEmpty()) }
-    var subPath by remember { mutableStateOf(preview.displayName) }
-    var conflictPolicy by remember { mutableStateOf(ConflictPolicy.SKIP) }
-    var deleteAfterVerify by remember { mutableStateOf(false) } // Seguro por defecto: conservar original
-    var verifyHash by remember { mutableStateOf(true) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Archivar '${preview.displayName}'") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
-                    KiwaKeyValueRow("Archivos encontrados", "${preview.entries.size}", monoValue = true)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    KiwaKeyValueRow("Tamaño total", FormatUtils.formatBytes(preview.totalBytes), monoValue = true)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    KiwaKeyValueRow("Con soporte borrado SAF", "${preview.deletableCount}/${preview.entries.size}", monoValue = true)
-                }
-
-                RemoteDropdownField(
-                    label = "Remoto destino",
-                    selectedRemote = remoteName,
-                    availableRemotes = availableRemotes,
-                    onRemoteSelected = { remoteName = it },
-                )
-                OutlinedTextField(
-                    value = subPath,
-                    onValueChange = { subPath = it },
-                    label = { Text("Subcarpeta en la nube") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text("Política de conflictos", style = MaterialTheme.typography.labelLarge)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ConflictPolicy.entries.forEach { pol ->
-                        TextButton(onClick = { conflictPolicy = pol }) {
-                            Text(if (conflictPolicy == pol) "[${pol.label.take(7)}]" else pol.label.take(7))
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Verificar hash/lectura remota", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    Switch(checked = verifyHash, onCheckedChange = { verifyHash = it })
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Eliminar original tras verificar", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Si falla cualquier comprobación de tamaño, hash o inmutabilidad, el archivo local se conserva.",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    Switch(checked = deleteAfterVerify, onCheckedChange = { deleteAfterVerify = it })
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(remoteName, subPath, conflictPolicy, deleteAfterVerify, verifyHash) },
-                enabled = remoteName.isNotBlank() && preview.entries.isNotEmpty(),
-            ) {
-                Text("Añadir a cola segura")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
-        },
-    )
-}
-
-@Composable
-private fun SyncDialog(
-    availableRemotes: List<String>,
-    preview: SyncPreviewState?,
-    onRunDryRun: (String, String, String, String) -> Unit,
-    onConfirmSync: (String, String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var srcRemote by remember(availableRemotes) { mutableStateOf(availableRemotes.firstOrNull().orEmpty()) }
-    var srcPath by remember { mutableStateOf("") }
-    var dstRemote by remember(availableRemotes) { mutableStateOf(availableRemotes.getOrNull(1) ?: availableRemotes.firstOrNull().orEmpty()) }
-    var dstPath by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Sincronización unidireccional segura") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Siempre se ejecuta una vista previa (dry-run) y se aplica límite MaxDelete=50 antes de ejecutar cambios.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                RemoteDropdownField(
-                    label = "Remoto origen",
-                    selectedRemote = srcRemote,
-                    availableRemotes = availableRemotes,
-                    onRemoteSelected = { srcRemote = it },
-                )
-                OutlinedTextField(value = srcPath, onValueChange = { srcPath = it }, label = { Text("Ruta origen") }, singleLine = true)
-                RemoteDropdownField(
-                    label = "Remoto destino",
-                    selectedRemote = dstRemote,
-                    availableRemotes = availableRemotes,
-                    onRemoteSelected = { dstRemote = it },
-                )
-                OutlinedTextField(value = dstPath, onValueChange = { dstPath = it }, label = { Text("Ruta destino") }, singleLine = true)
-                preview?.let {
-                    KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
-                        Text(it.dryRunOutput, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (preview != null && !preview.isRunning && !preview.dryRunOutput.startsWith("Error")) {
-                TextButton(onClick = { onConfirmSync(preview.srcFs, preview.dstFs) }) {
-                    Text("Ejecutar sync")
-                }
-            } else {
-                TextButton(
-                    onClick = { onRunDryRun(srcRemote, srcPath, dstRemote, dstPath) },
-                    enabled = srcRemote.isNotBlank() && dstRemote.isNotBlank(),
-                ) {
-                    Text("Vista previa")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
-        },
-    )
 }

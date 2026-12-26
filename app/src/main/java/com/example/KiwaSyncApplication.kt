@@ -39,6 +39,12 @@ class KiwaSyncContainer(private val application: Application) {
 
     val preferencesRepository = AppPreferencesRepository(application)
     val configVault = ConfigVault(application)
+    val activeTempRegistry = com.example.core.storage.ActiveTempFileRegistry()
+    val cacheManager = com.example.core.storage.CacheManager(
+        appTempDir = configVault.tempDir,
+        cacheDir = application.cacheDir,
+        activeRegistry = activeTempRegistry,
+    )
     val rcloneConfigCrypto: RcloneConfigCrypto = LibrcloneConfigCrypto()
     val safBridge = SafStorageBridge(application)
     val deviceDiagnostics = DeviceDiagnostics(application)
@@ -182,5 +188,6 @@ class KiwaSyncApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = KiwaSyncContainer(this)
+        com.example.worker.CacheCleanupWorker.schedulePeriodic(this)
     }
 }

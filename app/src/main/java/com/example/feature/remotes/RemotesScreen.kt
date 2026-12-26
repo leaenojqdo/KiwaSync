@@ -1,6 +1,7 @@
 package com.example.feature.remotes
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.VpnKey
@@ -46,6 +48,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -67,6 +70,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.remote.RemotePathUtils
 import com.example.core.ui.FormatUtils
 import com.example.core.ui.components.KiwaKeyValueRow
 import com.example.core.ui.components.KiwaPanel
@@ -107,18 +111,21 @@ fun RemotesScreen(
 
     val activeBrowser = state.browser
     if (activeBrowser != null) {
+        val navigateUpOrClose: () -> Unit = {
+            if (activeBrowser.currentPath.isEmpty()) {
+                viewModel.closeBrowser()
+            } else {
+                val parent = RemotePathUtils.parentPath(activeBrowser.currentPath)
+                viewModel.openBrowser(activeBrowser.remoteName, parent)
+            }
+        }
+        BackHandler(onBack = navigateUpOrClose)
         RemoteBrowserView(
             browser = activeBrowser,
-            onBack = {
-                if (activeBrowser.currentPath.isEmpty()) {
-                    viewModel.closeBrowser()
-                } else {
-                    val parent = activeBrowser.currentPath.substringBeforeLast('/', "")
-                    viewModel.openBrowser(activeBrowser.remoteName, parent)
-                }
-            },
+            onBack = navigateUpOrClose,
             onRefresh = { viewModel.openBrowser(activeBrowser.remoteName, activeBrowser.currentPath) },
             onOpenDir = { viewModel.openBrowser(activeBrowser.remoteName, it.path) },
+            onOpenFile = { viewModel.openRemoteFile(context, it) },
             onCreateFolder = {
                 newFolderName = ""
                 showNewFolderDialog = true
@@ -436,6 +443,14 @@ fun RemotesScreen(
         )
     }
 
+    state.openFile?.let { openState ->
+        OpenRemoteFileDialog(
+            state = openState,
+            onCancel = viewModel::cancelOpenRemoteFile,
+            onDismiss = viewModel::dismissOpenFileDialog,
+        )
+    }
+
     remoteToDelete?.let { name ->
         AlertDialog(
             onDismissRequest = { remoteToDelete = null },
@@ -527,6 +542,7 @@ private fun RemoteBrowserView(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenDir: (RemoteEntry) -> Unit,
+    onOpenFile: (RemoteEntry) -> Unit,
     onCreateFolder: () -> Unit,
     onMove: (RemoteEntry) -> Unit,
     onDelete: (RemoteEntry) -> Unit,
@@ -547,7 +563,7 @@ private fun RemoteBrowserView(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(browser.remoteName, style = MaterialTheme.typography.titleMedium, color = p.textPrimary)
                     Text(
-                        text = "/${browser.currentPath}",
+                        text = RemotePathUtils.formatRemoteDisplayPath(browser.remoteName, browser.currentPath),
                         style = MaterialTheme.typography.labelSmall,
                         color = p.textSecondary,
                         maxLines = 1,
@@ -584,7 +600,7 @@ private fun RemoteBrowserView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = entry.isDir) { onOpenDir(entry) },
+                                .clickable { if (entry.isDir) onOpenDir(entry) else onOpenFile(entry) },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
@@ -609,6 +625,12 @@ private fun RemoteBrowserView(
                                 )
                             }
                             if (!entry.isDir) {
+                                IconButton(
+                                    onClick = { onOpenFile(entry) },
+                                    modifier = Modifier.testTag("open_remote_file_${entry.name}"),
+                                ) {
+                                    Icon(Icons.Outlined.OpenInNew, contentDescription = "Abrir", tint = p.accentAqua)
+                                }
                                 IconButton(onClick = { onDownload(entry) }) {
                                     Icon(Icons.Outlined.Download, contentDescription = "Descargar", tint = p.primary)
                                 }
@@ -625,6 +647,106 @@ private fun RemoteBrowserView(
             }
         }
     }
+}
+
+@Composable
+private fun OpenRemoteFileDialog(
+    state: RemoteFileOpenState,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = KiwaTheme.palette
+    val isInProgress = state.phase == OpenFilePhase.PREPARING ||
+        state.phase == OpenFilePhase.DOWNLOADING ||
+        state.phase == OpenFilePhase.OPENING
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (state.phase == OpenFilePhase.ERROR) "No se pudo abrir" else "Abrir archivo",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = state.fileName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.textPrimary,
+                )
+                Text(
+                    text = RemotePathUtils.formatRemoteDisplayPath(state.remoteName, state.remotePath),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = p.textSecondary,
+                )
+                if (state.isCryptRemote) {
+                    KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Remoto cifrado (crypt): el archivo se descargará temporalmente descifrado en la caché privada de KiwaSync (.nomedia) para poder abrirlo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.statusWarning,
+                        )
+                    }
+                }
+                when (state.phase) {
+                    OpenFilePhase.PREPARING -> {
+                        Text(
+                            "Preparando descarga temporal en caché privada (no es streaming directo)…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.textSecondary,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = p.primary)
+                    }
+                    OpenFilePhase.DOWNLOADING -> {
+                        Text(
+                            "Descargando temporalmente para abrir con otra app…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.textSecondary,
+                        )
+                        val pct = state.progressPercent
+                        if (pct != null) {
+                            LinearProgressIndicator(
+                                progress = { pct / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = p.primary,
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = p.primary)
+                        }
+                        val totalText = if (state.totalBytes > 0L) FormatUtils.formatBytes(state.totalBytes) else "—"
+                        Text(
+                            text = "${FormatUtils.formatBytes(state.bytesTransferred)} / $totalText · ${FormatUtils.formatSpeed(state.speedBytesPerSec)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.textMuted,
+                        )
+                    }
+                    OpenFilePhase.OPENING -> {
+                        Text(
+                            "Abriendo con aplicación compatible (URI segura content://)…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.accentAqua,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = p.accentAqua)
+                    }
+                    OpenFilePhase.ERROR -> {
+                        Text(
+                            text = state.error ?: "Error desconocido al abrir el archivo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.statusDanger,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (isInProgress) {
+                TextButton(onClick = onCancel) { Text("Cancelar") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Cerrar") }
+            }
+        },
+    )
 }
 
 @Composable

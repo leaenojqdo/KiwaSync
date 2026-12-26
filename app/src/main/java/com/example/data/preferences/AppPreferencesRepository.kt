@@ -6,8 +6,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.storage.CacheManager
 import com.example.core.transfer.ConflictPolicy
 import com.example.core.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +29,9 @@ data class AppPreferences(
     val defaultConflictPolicy: ConflictPolicy = ConflictPolicy.SKIP,
     val verifyWithHashByDefault: Boolean = true,
     val keepOriginalsByDefault: Boolean = true,
+    val tempCacheLimitMb: Int = CacheManager.DEFAULT_TEMP_LIMIT_MB,
+    val lastCacheCleanupEpochMs: Long = 0L,
+    val autoCacheCleanupEnabled: Boolean = true,
 )
 
 class AppPreferencesRepository(
@@ -45,6 +50,10 @@ class AppPreferencesRepository(
             defaultConflictPolicy = ConflictPolicy.fromStorage(prefs[KEY_CONFLICT_POLICY]),
             verifyWithHashByDefault = prefs[KEY_VERIFY_HASH] ?: true,
             keepOriginalsByDefault = prefs[KEY_KEEP_ORIGINALS] ?: true,
+            tempCacheLimitMb = (prefs[KEY_TEMP_CACHE_LIMIT_MB] ?: CacheManager.DEFAULT_TEMP_LIMIT_MB)
+                .coerceIn(CacheManager.MIN_TEMP_LIMIT_MB, CacheManager.MAX_TEMP_LIMIT_MB),
+            lastCacheCleanupEpochMs = prefs[KEY_LAST_CACHE_CLEANUP_MS] ?: 0L,
+            autoCacheCleanupEnabled = prefs[KEY_AUTO_CACHE_CLEANUP] ?: true,
         )
     }
 
@@ -84,6 +93,19 @@ class AppPreferencesRepository(
         dataStore.edit { it[KEY_KEEP_ORIGINALS] = enabled }
     }
 
+    suspend fun setTempCacheLimitMb(limitMb: Int) {
+        val clamped = limitMb.coerceIn(CacheManager.MIN_TEMP_LIMIT_MB, CacheManager.MAX_TEMP_LIMIT_MB)
+        dataStore.edit { it[KEY_TEMP_CACHE_LIMIT_MB] = clamped }
+    }
+
+    suspend fun setLastCacheCleanupEpochMs(epochMs: Long) {
+        dataStore.edit { it[KEY_LAST_CACHE_CLEANUP_MS] = epochMs.coerceAtLeast(0L) }
+    }
+
+    suspend fun setAutoCacheCleanupEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_CACHE_CLEANUP] = enabled }
+    }
+
     companion object {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
@@ -94,5 +116,8 @@ class AppPreferencesRepository(
         private val KEY_CONFLICT_POLICY = stringPreferencesKey("default_conflict_policy")
         private val KEY_VERIFY_HASH = booleanPreferencesKey("verify_with_hash_default")
         private val KEY_KEEP_ORIGINALS = booleanPreferencesKey("keep_originals_default")
+        private val KEY_TEMP_CACHE_LIMIT_MB = intPreferencesKey("temp_cache_limit_mb")
+        private val KEY_LAST_CACHE_CLEANUP_MS = longPreferencesKey("last_cache_cleanup_epoch_ms")
+        private val KEY_AUTO_CACHE_CLEANUP = booleanPreferencesKey("auto_cache_cleanup_enabled")
     }
 }

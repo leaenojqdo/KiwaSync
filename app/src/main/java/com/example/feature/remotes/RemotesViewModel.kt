@@ -1,5 +1,6 @@
 package com.example.feature.remotes
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
@@ -8,7 +9,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.KiwaSyncContainer
+import com.example.core.remote.RemotePathUtils
 import com.example.core.security.LogSanitizer
+import com.example.core.storage.RemoteFileOpener
 import com.example.core.transfer.ConflictPolicy
 import com.example.core.transfer.TransferDirection
 import com.example.core.transfer.TransferState
@@ -17,15 +20,21 @@ import com.example.engine.EngineStatus
 import com.example.engine.FsInfo
 import com.example.engine.RcloneProvider
 import com.example.engine.RcloneProviderOption
+import com.example.engine.RcloneRcClient
 import com.example.engine.RemoteEntry
 import com.example.engine.RemoteQuota
 import com.example.worker.TransferWorker
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class RemoteSummary(
@@ -59,6 +68,28 @@ data class BrowserUiState(
     val entries: List<RemoteEntry> = emptyList(),
     val isLoading: Boolean = false,
     val error: String? = null,
+    val errorHealth: RemoteHealthStatus? = null,
+)
+
+enum class OpenFilePhase {
+    PREPARING,
+    DOWNLOADING,
+    OPENING,
+    ERROR,
+}
+
+@Immutable
+data class RemoteFileOpenState(
+    val fileName: String,
+    val remoteName: String,
+    val remotePath: String,
+    val isCryptRemote: Boolean,
+    val phase: OpenFilePhase = OpenFilePhase.PREPARING,
+    val progressPercent: Int? = null,
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Double = 0.0,
+    val error: String? = null,
 )
 
 @Immutable
@@ -76,6 +107,7 @@ data class RemotesUiState(
     val showReconnectDialog: Boolean = false,
     val reconnect: ReconnectUiState = ReconnectUiState(),
     val browser: BrowserUiState? = null,
+    val openFile: RemoteFileOpenState? = null,
 )
 
 class RemotesViewModel(
@@ -84,6 +116,10 @@ class RemotesViewModel(
 
     private val _uiState = MutableStateFlow(RemotesUiState())
     val uiState: StateFlow<RemotesUiState> = _uiState.asStateFlow()
+
+    private var openFileJob: Job? = null
+    private var activeOpenJobId: Long? = null
+    private var activeOpenTempFile: File? = null
 
     private val reconnectController = RemoteReconnectController(
         scope = viewModelScope,
@@ -561,13 +597,17 @@ class RemotesViewModel(
                     }
                 },
                 onFailure = { error ->
+                    val safeMsg = LogSanitizer.sanitize(error.message ?: "No se pudo listar el directorio")
+                    val health = RemotePathUtils.classifyListError(error, safeMsg)
+                    val formatted = "${RemotePathUtils.userFriendlyErrorTitle(health)}: $safeMsg\n${RemotePathUtils.userFriendlyErrorHint(health)}"
                     _uiState.update {
                         it.copy(
                             browser = BrowserUiState(
                                 remoteName = remoteName,
                                 currentPath = path.trimStart('/'),
                                 isLoading = false,
-                                error = LogSanitizer.sanitize(error.message ?: "No se pudo listar el directorio"),
+                                error = formatted,
+                                errorHealth = health,
                             ),
                         )
                     }
@@ -679,6 +719,226 @@ class RemotesViewModel(
             val prefs = container.preferencesRepository.preferences.first()
             TransferWorker.enqueue(context, prefs)
             _uiState.update { it.copy(message = "Descarga de '${entry.name}' añadida a la cola.") }
+        }
+    }
+
+    fun openRemoteFile(context: Context, entry: RemoteEntry) {
+        if (entry.isDir) return
+        val browser = _uiState.value.browser ?: return
+        val remoteSummary = _uiState.value.remotes.firstOrNull { it.name == browser.remoteName }
+        val isCrypt = remoteSummary?.type.equals("crypt", ignoreCase = true)
+
+        cancelOpenRemoteFile()
+
+        openFileJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    error = null,
+                    openFile = RemoteFileOpenState(
+                        fileName = entry.name,
+                        remoteName = browser.remoteName,
+                        remotePath = entry.path,
+                        isCryptRemote = isCrypt,
+                        phase = OpenFilePhase.PREPARING,
+                        totalBytes = entry.size.coerceAtLeast(0L),
+                    ),
+                )
+            }
+
+            val eng = container.ensureEngineReady()
+            if (eng !is EngineStatus.Ready) {
+                setOpenFileError(
+                    if (eng is EngineStatus.NotBundled) {
+                        "librclone.aar no está incluido en esta compilación."
+                    } else {
+                        "El motor rclone no está listo."
+                    },
+                )
+                return@launch
+            }
+
+            val previewDir = withContext(Dispatchers.IO) {
+                container.cacheManager.prepareOpenPreviewDir()
+            }
+            if (!RemoteFileOpener.hasAvailableDiskSpace(previewDir, entry.size)) {
+                setOpenFileError("Espacio insuficiente en la caché privada para descargar temporalmente '${entry.name}'.")
+                return@launch
+            }
+
+            val safeName = RemoteFileOpener.buildSafeTempFileName(
+                rawName = entry.name,
+                uniqueKey = "${browser.remoteName}:${entry.path}:${entry.size}:${entry.modTime}",
+            )
+            val targetFile = File(previewDir, safeName)
+            activeOpenTempFile = targetFile
+            container.activeTempRegistry.markInUse(targetFile)
+
+            val group = "kiwa_open_${System.currentTimeMillis()}"
+            val srcFs = RcloneRcClient.normalizeFs(browser.remoteName)
+            val handleRes = container.rcClient.copyFile(
+                srcFs = srcFs,
+                srcRemote = entry.path,
+                dstFs = previewDir.absolutePath,
+                dstRemote = targetFile.name,
+                async = true,
+                group = group,
+            )
+
+            val handle = handleRes.getOrElse { err ->
+                cleanupFailedOpenTemp(targetFile)
+                val safe = LogSanitizer.sanitize(err.message ?: "No se pudo iniciar la descarga temporal")
+                val health = RemotePathUtils.classifyListError(err, safe)
+                setOpenFileError("${RemotePathUtils.userFriendlyErrorTitle(health)}: $safe")
+                return@launch
+            }
+            activeOpenJobId = handle.jobId.takeIf { it > 0L }
+
+            _uiState.update { state ->
+                state.copy(openFile = state.openFile?.copy(phase = OpenFilePhase.DOWNLOADING))
+            }
+
+            if (handle.jobId > 0L) {
+                var finished = false
+                while (!finished) {
+                    delay(350)
+                    val stats = container.rcClient.getCoreStats(group).getOrNull()
+                    if (stats != null) {
+                        val total = stats.totalBytes.takeIf { it > 0L } ?: entry.size.coerceAtLeast(0L)
+                        val pct = if (total > 0L) {
+                            ((stats.bytes * 100L) / total).toInt().coerceIn(0, 100)
+                        } else {
+                            null
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                openFile = state.openFile?.copy(
+                                    phase = OpenFilePhase.DOWNLOADING,
+                                    progressPercent = pct,
+                                    bytesTransferred = stats.bytes,
+                                    totalBytes = total,
+                                    speedBytesPerSec = stats.speedBytesPerSec,
+                                ),
+                            )
+                        }
+                    }
+
+                    val status = container.rcClient.getJobStatus(handle.jobId).getOrElse { err ->
+                        cleanupFailedOpenTemp(targetFile)
+                        setOpenFileError(LogSanitizer.sanitize(err.message ?: "Error al consultar descarga"))
+                        return@launch
+                    }
+                    if (status.finished) {
+                        finished = true
+                        if (!status.success || status.error.isNotBlank()) {
+                            cleanupFailedOpenTemp(targetFile)
+                            val safe = LogSanitizer.sanitize(status.error.ifBlank { "Error al descargar archivo" })
+                            val health = RemotePathUtils.classifyListError(null, safe)
+                            setOpenFileError("${RemotePathUtils.userFriendlyErrorTitle(health)}: $safe")
+                            return@launch
+                        }
+                    }
+                }
+            }
+            activeOpenJobId = null
+
+            if (!targetFile.exists() || targetFile.length() < 0L) {
+                cleanupFailedOpenTemp(targetFile)
+                setOpenFileError("No se encontró el archivo descargado en la caché privada.")
+                return@launch
+            }
+
+            _uiState.update { state ->
+                state.copy(openFile = state.openFile?.copy(phase = OpenFilePhase.OPENING, progressPercent = 100))
+            }
+
+            val mimeType = RemoteFileOpener.detectMimeType(entry.name, entry.mimeType)
+            val contentUri = runCatching {
+                RemoteFileOpener.buildContentUri(context, previewDir, targetFile)
+            }.getOrElse { err ->
+                cleanupFailedOpenTemp(targetFile)
+                setOpenFileError("No se pudo generar URI segura: ${LogSanitizer.sanitize(err.message ?: "error")}")
+                return@launch
+            }
+
+            val viewIntent = RemoteFileOpener.buildViewIntent(
+                uri = contentUri,
+                mimeType = mimeType,
+                addNewTaskFlag = context !is android.app.Activity,
+            )
+
+            // Keep decrypted/preview temp file protected for a grace window while external viewer reads it.
+            container.activeTempRegistry.markGracePeriod(targetFile)
+
+            try {
+                context.startActivity(viewIntent)
+                activeOpenTempFile = null
+                _uiState.update {
+                    it.copy(
+                        openFile = null,
+                        message = if (isCrypt) {
+                            "Abierto desde caché privada descifrada (protegida 15 min antes de limpieza automática)."
+                        } else {
+                            "Abierto temporalmente desde caché privada (se limpiará automáticamente según política)."
+                        },
+                    )
+                }
+            } catch (_: ActivityNotFoundException) {
+                cleanupFailedOpenTemp(targetFile)
+                setOpenFileError(
+                    "No hay ninguna aplicación instalada compatible para abrir '$mimeType'. Puedes usar «Descargar» para guardarlo en una carpeta.",
+                )
+            } catch (sec: SecurityException) {
+                cleanupFailedOpenTemp(targetFile)
+                setOpenFileError("Permiso denegado al abrir con visor externo: ${LogSanitizer.sanitize(sec.message ?: "error")}")
+            } catch (e: Exception) {
+                cleanupFailedOpenTemp(targetFile)
+                setOpenFileError("No se pudo abrir el archivo: ${LogSanitizer.sanitize(e.message ?: "error")}")
+            }
+        }
+    }
+
+    fun cancelOpenRemoteFile() {
+        openFileJob?.cancel()
+        openFileJob = null
+        val jobId = activeOpenJobId
+        val tempFile = activeOpenTempFile
+        activeOpenJobId = null
+        activeOpenTempFile = null
+        if (jobId != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                container.rcClient.stopJob(jobId)
+            }
+        }
+        if (tempFile != null) {
+            cleanupFailedOpenTemp(tempFile)
+        }
+        _uiState.update { it.copy(openFile = null) }
+    }
+
+    fun dismissOpenFileDialog() {
+        if (_uiState.value.openFile?.phase == OpenFilePhase.DOWNLOADING ||
+            _uiState.value.openFile?.phase == OpenFilePhase.PREPARING
+        ) {
+            cancelOpenRemoteFile()
+        } else {
+            activeOpenTempFile = null
+            _uiState.update { it.copy(openFile = null) }
+        }
+    }
+
+    private fun setOpenFileError(message: String) {
+        _uiState.update { state ->
+            state.copy(openFile = state.openFile?.copy(phase = OpenFilePhase.ERROR, error = message))
+        }
+    }
+
+    private fun cleanupFailedOpenTemp(file: File) {
+        container.activeTempRegistry.release(file)
+        runCatching {
+            if (file.exists()) file.delete()
+        }
+        if (activeOpenTempFile == file) {
+            activeOpenTempFile = null
         }
     }
 

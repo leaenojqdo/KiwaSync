@@ -58,12 +58,17 @@ class ExampleRobolectricTest {
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Protocolos preparados en arquitectura"))
         composeRule.onNodeWithText("FTP").assertExists()
 
-        // Navigate to Transfers tab
+        // Navigate to Transfers tab and verify the 3 separated operations
         composeRule.onNodeWithTag("nav_tab_transfers").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Liberar espacio y traspasos").assertIsDisplayed()
+        composeRule.onNodeWithText("Elige claramente entre copiar, archivar con borrado verificado o sincronizar.").assertIsDisplayed()
+        composeRule.onNodeWithText("A. Copiar a la nube").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("B. Archivar y liberar espacio"))
+        composeRule.onNodeWithText("B. Archivar y liberar espacio").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("C. Sincronizar entre remotos"))
+        composeRule.onNodeWithText("C. Sincronizar entre remotos").assertIsDisplayed()
 
-        // Navigate to Settings tab and toggle themes + verify separated config/backup controls
+        // Navigate to Settings tab and toggle themes + verify storage/cache and separated config/backup controls
         composeRule.onNodeWithTag("nav_tab_settings").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_option_dark").assertIsDisplayed().performClick()
@@ -71,6 +76,10 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("theme_option_light").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_option_system").assertIsDisplayed()
+
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Almacenamiento y caché"))
+        composeRule.onNodeWithText("Almacenamiento y caché").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_clean_cache_now_button").assertExists()
 
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Seguridad y bóveda cifrada"))
         composeRule.onNodeWithText("Importar configuración de rclone").assertExists()

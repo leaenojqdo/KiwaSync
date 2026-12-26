@@ -22,6 +22,8 @@ import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -29,6 +31,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,8 +48,13 @@ import com.example.MainViewModel
 import com.example.RcloneImportPrompt
 import com.example.core.security.ConfigEncryptionStatus
 import com.example.core.security.VaultState
+import com.example.core.storage.CacheManager
 import com.example.core.transfer.ConflictPolicy
+import com.example.core.ui.FormatUtils
 import com.example.core.ui.components.KiwaKeyValueRow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.core.ui.components.KiwaPanel
 import com.example.core.ui.components.KiwaRecessedWell
 import com.example.core.ui.components.KiwaSegmentedControl
@@ -119,6 +127,14 @@ fun SettingsScreen(
         SegmentedOption(15, "15M", "bw_option_15"),
     )
 
+    val cacheLimitOptions = CacheManager.ALLOWED_TEMP_LIMIT_OPTIONS_MB.map { mb ->
+        SegmentedOption(mb, "${mb}M", "cache_limit_option_$mb")
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshStorageBreakdown()
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
@@ -174,6 +190,120 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            item(key = "storage_cache") {
+                val breakdown = state.storageBreakdown
+                val lastCleanupText = remember(state.preferences.lastCacheCleanupEpochMs) {
+                    val ts = state.preferences.lastCacheCleanupEpochMs
+                    if (ts <= 0L) {
+                        "Nunca ejecutada"
+                    } else {
+                        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(ts))
+                    }
+                }
+                KiwaPanel {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Almacenamiento y caché",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = p.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = viewModel::refreshStorageBreakdown,
+                            modifier = Modifier.testTag("settings_refresh_cache_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Actualizar uso de caché",
+                                tint = p.primary,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
+                        if (breakdown == null) {
+                            Text("Calculando tamaños reales…", style = MaterialTheme.typography.bodySmall, color = p.textMuted)
+                        } else {
+                            KiwaKeyValueRow(
+                                "Caché temporal de la app",
+                                "${FormatUtils.formatBytes(breakdown.appTempBytes)} (${breakdown.appTempFileCount} arch.)",
+                                monoValue = true,
+                            )
+                            Spacer(modifier = Modifier.height(5.dp))
+                            KiwaKeyValueRow(
+                                "Temporales de «Abrir»",
+                                "${FormatUtils.formatBytes(breakdown.openPreviewBytes)} (${breakdown.openPreviewFileCount} arch.)",
+                                monoValue = true,
+                            )
+                            Spacer(modifier = Modifier.height(5.dp))
+                            val vfsLabel = when {
+                                !breakdown.vfsPresent -> "No presente (0 B)"
+                                !breakdown.vfsMeasured -> "No legible"
+                                else -> "${FormatUtils.formatBytes(breakdown.vfsCacheBytes)} (${breakdown.vfsCacheFileCount} arch.)"
+                            }
+                            KiwaKeyValueRow("Caché VFS (servidores LAN)", vfsLabel, monoValue = true)
+                            if (breakdown.updatesBytes > 0L) {
+                                Spacer(modifier = Modifier.height(5.dp))
+                                KiwaKeyValueRow(
+                                    "Actualizaciones APK",
+                                    "${FormatUtils.formatBytes(breakdown.updatesBytes)} (${breakdown.updatesFileCount} arch.)",
+                                    monoValue = true,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(5.dp))
+                            KiwaKeyValueRow(
+                                "Archivos protegidos en uso",
+                                "${breakdown.protectedCount}",
+                                monoValue = true,
+                            )
+                            Spacer(modifier = Modifier.height(5.dp))
+                            KiwaKeyValueRow("Última limpieza", lastCleanupText, monoValue = true)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "• Las descargas permanentes del usuario (carpetas SAF) están fuera de la caché y nunca se borran automáticamente.\n" +
+                            "• La caché VFS de los servidores HTTP/WebDAV/DLNA se regula por servidor según su perfil (256 MB o 512 MB), independiente de este límite global.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.textSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        "Límite global de temporales (app + «Abrir»)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.textPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    KiwaSegmentedControl(
+                        options = cacheLimitOptions,
+                        selected = state.preferences.tempCacheLimitMb,
+                        onSelect = viewModel::setTempCacheLimitMb,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingSwitch(
+                        title = "Limpieza automática (cada 24 h)",
+                        subtitle = "Elimina temporales inactivos mayores a 24 h o que superen el límite. Respeta descargas y visores activos.",
+                        checked = state.preferences.autoCacheCleanupEnabled,
+                        onCheckedChange = viewModel::setAutoCacheCleanupEnabled,
+                        testTag = "settings_auto_cache_cleanup_switch",
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    KiwaTactileButton(
+                        label = "Limpiar ahora",
+                        onClick = { viewModel.cleanTemporaryCachesNow(wipeAllInactive = true) },
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = Icons.Outlined.CleaningServices,
+                        enabled = !state.isVaultBusy,
+                        primary = false,
+                        testTag = "settings_clean_cache_now_button",
+                    )
                 }
             }
 

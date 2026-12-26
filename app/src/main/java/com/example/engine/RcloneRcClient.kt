@@ -131,6 +131,8 @@ data class CoreStats(
     val checks: Int,
     val errors: Int,
     val etaSeconds: Long?,
+    val deletes: Int = 0,
+    val deletedDirs: Int = 0,
 )
 
 /**
@@ -481,6 +483,8 @@ class RcloneRcClient(
                 checks = obj.optInt("checks", 0),
                 errors = obj.optInt("errors", 0),
                 etaSeconds = obj.optNullableLong("eta"),
+                deletes = obj.optInt("deletes", 0),
+                deletedDirs = obj.optInt("deletedDirs", 0),
             )
         }
     }

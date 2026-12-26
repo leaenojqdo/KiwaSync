@@ -3,4 +3,7 @@
     <cache-path
         name="updates"
         path="updates/" />
+    <cache-path
+        name="open_preview"
+        path="open_preview/" />
 </paths>

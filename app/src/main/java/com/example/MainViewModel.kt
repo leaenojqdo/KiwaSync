@@ -15,14 +15,18 @@ import com.example.core.security.RcloneConfigValidation
 import com.example.core.security.RcloneExportResult
 import com.example.core.security.RcloneImportResult
 import com.example.core.security.VaultState
+import com.example.core.storage.CacheManager
+import com.example.core.storage.StorageBreakdown
 import com.example.core.transfer.ConflictPolicy
 import com.example.core.transfer.TransferState
+import com.example.core.ui.FormatUtils
 import com.example.core.ui.theme.ThemeMode
 import com.example.core.update.UpdateStatus
 import com.example.data.db.DiagnosticLogEntity
 import com.example.data.preferences.AppPreferences
 import com.example.engine.EngineStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +68,7 @@ data class MainUiState(
     val statusNotice: String? = null,
     val isVaultBusy: Boolean = false,
     val rcloneImportPrompt: RcloneImportPrompt? = null,
+    val storageBreakdown: StorageBreakdown? = null,
 )
 
 class MainViewModel(
@@ -76,6 +81,7 @@ class MainViewModel(
     private val noticeFlow = MutableStateFlow<String?>(null)
     private val busyFlow = MutableStateFlow(false)
     private val rcloneImportPromptFlow = MutableStateFlow<RcloneImportPrompt?>(null)
+    private val storageBreakdownFlow = MutableStateFlow<StorageBreakdown?>(null)
 
     private val queueSummaryFlow = combine(
         container.database.transferTaskDao().observeAll(),
@@ -103,9 +109,10 @@ class MainViewModel(
         queueSummaryFlow,
         updateStatusFlow,
         container.database.diagnosticLogDao().observeRecent(),
-        combine(noticeFlow, busyFlow, rcloneImportPromptFlow) { n, b, p -> Triple(n, b, p) },
-    ) { queue, update, logs, (notice, busy, prompt) ->
-        MetaBundle(queue, update, logs, notice, busy, prompt)
+        combine(noticeFlow, busyFlow) { n, b -> n to b },
+        combine(rcloneImportPromptFlow, storageBreakdownFlow) { p, s -> p to s },
+    ) { queue, update, logs, (notice, busy), (prompt, storage) ->
+        MetaBundle(queue, update, logs, notice, busy, prompt, storage)
     }
 
     val uiState: StateFlow<MainUiState> = combine(
@@ -126,6 +133,7 @@ class MainViewModel(
             statusNotice = meta.notice,
             isVaultBusy = meta.busy,
             rcloneImportPrompt = meta.rcloneImportPrompt,
+            storageBreakdown = meta.storageBreakdown,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -142,7 +150,32 @@ class MainViewModel(
             diagnosticsFlow.value = container.deviceDiagnostics.captureSnapshot()
             vaultStateFlow.value = container.configVault.inspectState()
             container.rcloneEngine.probeAvailability()
+            refreshStorageBreakdownInternal()
         }
+    }
+
+    fun refreshStorageBreakdown() {
+        viewModelScope.launch {
+            refreshStorageBreakdownInternal()
+        }
+    }
+
+    private suspend fun refreshStorageBreakdownInternal() {
+        val prefs = container.preferencesRepository.preferences.first()
+        val protectedPaths = collectProtectedTempPaths()
+        storageBreakdownFlow.value = container.cacheManager.measureBreakdown(
+            protectedPaths = protectedPaths,
+            tempLimitMb = prefs.tempCacheLimitMb,
+            lastCleanupEpochMs = prefs.lastCacheCleanupEpochMs,
+        )
+    }
+
+    private suspend fun collectProtectedTempPaths(): Set<String> {
+        val dbPaths = runCatching {
+            container.database.transferTaskDao().getActiveStagedPaths().toSet()
+        }.getOrDefault(emptySet())
+        val openPaths = container.activeTempRegistry.snapshotProtectedPaths()
+        return dbPaths + openPaths
     }
 
     fun initializeOrVerifyVault() {
@@ -173,16 +206,35 @@ class MainViewModel(
     }
 
     fun wipeInactiveTempFiles() {
+        cleanTemporaryCachesNow(wipeAllInactive = true)
+    }
+
+    fun cleanTemporaryCachesNow(wipeAllInactive: Boolean = true) {
         viewModelScope.launch {
             busyFlow.value = true
-            val protectedPaths = container.database.transferTaskDao().getActiveStagedPaths().toSet()
-            val removed = container.configVault.wipeTempFiles(protectedPaths)
+            val prefs = container.preferencesRepository.preferences.first()
+            val protectedPaths = collectProtectedTempPaths()
+            val result = container.cacheManager.cleanupTemporaryCaches(
+                maxTempBytes = prefs.tempCacheLimitMb * CacheManager.BYTES_PER_MIB,
+                maxAgeMs = CacheManager.DEFAULT_MAX_AGE_MS,
+                protectedPaths = protectedPaths,
+                wipeAllInactive = wipeAllInactive,
+            )
+            container.preferencesRepository.setLastCacheCleanupEpochMs(result.timestampEpochMs)
             vaultStateFlow.value = container.configVault.inspectState()
-            noticeFlow.value = if (removed == 0) {
-                "No había archivos temporales inactivos (${protectedPaths.size} protegidos)."
+            refreshStorageBreakdownInternal()
+            noticeFlow.value = if (result.removedFiles == 0) {
+                "No había archivos temporales inactivos (${result.skippedProtectedCount} protegidos)."
             } else {
-                "Limpieza segura: $removed temporales eliminados (${protectedPaths.size} activos protegidos)."
+                "Limpieza segura: ${result.removedFiles} temporales eliminados " +
+                    "(${FormatUtils.formatBytes(result.freedBytes)} liberados, " +
+                    "${result.skippedProtectedCount} protegidos)."
             }
+            container.appendLog(
+                level = "INFO",
+                tag = "Cache",
+                message = "Limpieza manual: ${result.removedFiles} eliminados, ${result.freedBytes} B liberados, ${result.skippedProtectedCount} protegidos.",
+            )
             busyFlow.value = false
         }
     }
@@ -551,6 +603,15 @@ class MainViewModel(
         container.preferencesRepository.setKeepOriginalsByDefault(enabled)
     }
 
+    fun setTempCacheLimitMb(limitMb: Int) = viewModelScope.launch {
+        container.preferencesRepository.setTempCacheLimitMb(limitMb)
+        refreshStorageBreakdownInternal()
+    }
+
+    fun setAutoCacheCleanupEnabled(enabled: Boolean) = viewModelScope.launch {
+        container.preferencesRepository.setAutoCacheCleanupEnabled(enabled)
+    }
+
     private data class MetaBundle(
         val queue: QueueSummary,
         val update: UpdateStatus,
@@ -558,6 +619,7 @@ class MainViewModel(
         val notice: String?,
         val busy: Boolean,
         val rcloneImportPrompt: RcloneImportPrompt?,
+        val storageBreakdown: StorageBreakdown?,
     )
 
     companion object {
