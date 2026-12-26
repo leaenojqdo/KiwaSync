@@ -112,11 +112,11 @@ class LibrcloneEngine(
             lifecycleLock.write {
                 if (initializedOnce && _status.value is EngineStatus.Ready) {
                     config.clearPassphrase()
-                    return@withLock _status.value
+                    return@write _status.value
                 }
                 if (!resolveBridgeLocked()) {
                     config.clearPassphrase()
-                    return@withLock _status.value
+                    return@write _status.value
                 }
 
                 _status.value = EngineStatus.Initializing
@@ -170,7 +170,7 @@ class LibrcloneEngine(
                         val errMsg = "core/version respondió HTTP ${versionRes.status}: ${versionRes.extractErrorMessage()}"
                         logSafe("ERROR", errMsg)
                         _status.value = EngineStatus.Error(errMsg)
-                        return@withLock _status.value
+                        return@write _status.value
                     }
 
                     val versionStr = runCatching {
@@ -201,7 +201,7 @@ class LibrcloneEngine(
             lifecycleLock.write {
                 if (!resolveBridgeLocked()) {
                     config.clearPassphrase()
-                    return@withLock _status.value
+                    return@write _status.value
                 }
                 val hasEnvShim = setConfigPathMethod != null && setEnvMethod != null
                 try {
@@ -252,7 +252,7 @@ class LibrcloneEngine(
                         val errMsg = "core/version respondió HTTP ${versionRes.status}: ${versionRes.extractErrorMessage()}"
                         logSafe("ERROR", errMsg)
                         _status.value = EngineStatus.Error(errMsg)
-                        return@withLock _status.value
+                        return@write _status.value
                     }
                     val versionStr = runCatching {
                         JSONObject(versionRes.outputJson).optString("version", versionRes.outputJson)
