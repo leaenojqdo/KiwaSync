@@ -25,6 +25,7 @@ import com.example.engine.RemoteEntry
 import com.example.engine.RemoteQuota
 import com.example.worker.TransferWorker
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -765,11 +766,17 @@ class RemotesViewModel(
                 return@launch
             }
 
+            // A unique file per open prevents reusing a prior viewer's decrypted/plaintext copy.
+            val openNonce = UUID.randomUUID().toString()
             val safeName = RemoteFileOpener.buildSafeTempFileName(
                 rawName = entry.name,
-                uniqueKey = "${browser.remoteName}:${entry.path}:${entry.size}:${entry.modTime}",
+                uniqueKey = "${browser.remoteName}:${entry.path}:${entry.size}:${entry.modTime}:$openNonce",
             )
             val targetFile = File(previewDir, safeName)
+            if (targetFile.exists() && !targetFile.delete()) {
+                setOpenFileError("No se pudo preparar un archivo temporal nuevo para abrir.")
+                return@launch
+            }
             activeOpenTempFile = targetFile
             container.activeTempRegistry.markInUse(targetFile)
 
@@ -791,13 +798,18 @@ class RemotesViewModel(
                 setOpenFileError("${RemotePathUtils.userFriendlyErrorTitle(health)}: $safe")
                 return@launch
             }
-            activeOpenJobId = handle.jobId.takeIf { it > 0L }
+            if (handle.jobId <= 0L) {
+                cleanupFailedOpenTemp(targetFile)
+                setOpenFileError("rclone no devolvió un identificador de descarga válido; se canceló la apertura.")
+                return@launch
+            }
+            activeOpenJobId = handle.jobId
 
             _uiState.update { state ->
                 state.copy(openFile = state.openFile?.copy(phase = OpenFilePhase.DOWNLOADING))
             }
 
-            if (handle.jobId > 0L) {
+            run {
                 var finished = false
                 while (!finished) {
                     delay(350)
@@ -841,9 +853,15 @@ class RemotesViewModel(
             }
             activeOpenJobId = null
 
-            if (!targetFile.exists() || targetFile.length() < 0L) {
+            if (!targetFile.isFile) {
                 cleanupFailedOpenTemp(targetFile)
                 setOpenFileError("No se encontró el archivo descargado en la caché privada.")
+                return@launch
+            }
+            if (entry.size > 0L && targetFile.length() != entry.size) {
+                val actualBytes = targetFile.length()
+                cleanupFailedOpenTemp(targetFile)
+                setOpenFileError("La descarga no coincide con el tamaño remoto (esperado ${entry.size} B, recibido $actualBytes B). No se abrirá.")
                 return@launch
             }
 

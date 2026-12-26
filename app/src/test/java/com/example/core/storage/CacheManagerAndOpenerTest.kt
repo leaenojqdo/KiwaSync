@@ -57,6 +57,15 @@ class CacheManagerAndOpenerTest {
     }
 
     @Test
+    fun `buildSafeTempFileName produces distinct names for separate open sessions`() {
+        val first = RemoteFileOpener.buildSafeTempFileName("video.mp4", "remote:path:open-1")
+        val second = RemoteFileOpener.buildSafeTempFileName("video.mp4", "remote:path:open-2")
+        assertFalse(first == second)
+        assertTrue(first.endsWith(".mp4"))
+        assertTrue(second.endsWith(".mp4"))
+    }
+
+    @Test
     fun `buildSafeTempFileName removes traversal and preserves extension`() {
         val safe = RemoteFileOpener.buildSafeTempFileName("../../secreto/mi video:final.mp4", "drive:videos/mi video.mp4")
         assertFalse(safe.contains(".."))
@@ -146,6 +155,23 @@ class CacheManagerAndOpenerTest {
         assertFalse(oldGracePreview.exists())
         assertTrue(oldInUsePreview.exists())
         assertTrue(permanentFile.exists())
+    }
+
+    @Test
+    fun `manual wipe preserves active remote download part files`() = runTest {
+        val activeDownload = writeFile(appTempDir, "dl_123.part", 512, fakeClockMs - 60_000L)
+        val inactiveTemp = writeFile(appTempDir, "orphan.part", 256, fakeClockMs - 60_000L)
+        registry.markInUse(activeDownload)
+        val result = cacheManager.cleanupTemporaryCaches(
+            maxTempBytes = 0L,
+            maxAgeMs = CacheManager.DEFAULT_MAX_AGE_MS,
+            nowMs = fakeClockMs,
+            wipeAllInactive = true,
+        )
+        assertTrue(activeDownload.exists())
+        assertFalse(inactiveTemp.exists())
+        assertEquals(1, result.skippedProtectedCount)
+        assertEquals(1, result.removedFiles)
     }
 
     @Test

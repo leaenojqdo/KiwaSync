@@ -550,8 +550,14 @@ class TransfersViewModel(
 
             syncPreviewFlow.value = res.fold(
                 onSuccess = { handle ->
-                    val stats = container.rcClient.getCoreStats(dryRunGroup).getOrNull()
-                    val reliable = stats == null || stats.errors == 0
+                    val statsResult = container.rcClient.getCoreStats(dryRunGroup)
+                    val stats = statsResult.getOrNull()
+                    val reliable = SyncDiffCalculator.isDryRunReliable(
+                        statsAvailable = stats != null,
+                        statsErrors = stats?.errors,
+                        statsDeletes = stats?.deletes,
+                        expectedFileDeletes = diff.toDelete.size,
+                    )
                     val summary = buildString {
                         append("Vista previa real completada (job #${handle.jobId}).\n")
                         append("Origen: $srcDisplay\n")
@@ -562,7 +568,12 @@ class TransfersViewModel(
                             append(" (stats dry-run: deletes=${stats.deletes}, deletedDirs=${stats.deletedDirs}, errors=${stats.errors})")
                         }
                         if (!reliable) {
-                            append("\nADVERTENCIA: rclone registró errores en el dry-run; esta vista previa NO es fiable.")
+                            val reason = when {
+                                stats == null -> "no se pudieron obtener estadísticas RC (${LogSanitizer.sanitize(statsResult.exceptionOrNull()?.message ?: "respuesta vacía")})"
+                                stats.errors != 0 -> "rclone informó ${stats.errors} errores"
+                                else -> "el contador de eliminaciones de rclone (${stats.deletes}) no coincide con los ${diff.toDelete.size} archivos detectados"
+                            }
+                            append("\nADVERTENCIA: $reason. La vista previa NO es fiable y se bloqueará la sincronización.")
                         }
                         append("\nNota: MaxDelete=$DEFAULT_SYNC_MAX_DELETE NO impide perder hasta $DEFAULT_SYNC_MAX_DELETE archivos.")
                     }
@@ -616,6 +627,13 @@ class TransfersViewModel(
     }
 
     fun confirmAndExecuteSync(srcFs: String, dstFs: String) {
+        val preview = syncPreviewFlow.value
+        val matchesCurrentPreview = preview != null && preview.srcFs == srcFs && preview.dstFs == dstFs &&
+            preview.isReliable && preview.diffPreview?.isReliable == true && !preview.isRunning
+        if (!matchesCurrentPreview) {
+            errorFlow.value = "Sincronización bloqueada: la vista previa no existe, no es fiable o no corresponde a estas rutas. Vuelve a calcularla."
+            return
+        }
         viewModelScope.launch {
             val execGroup = "kiwa_sync_exec_${System.currentTimeMillis()}"
             val res = container.rcClient.syncDir(

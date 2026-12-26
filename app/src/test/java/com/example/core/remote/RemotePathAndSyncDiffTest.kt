@@ -4,6 +4,7 @@ import com.example.engine.RcloneRpcException
 import com.example.engine.RemoteEntry
 import com.example.feature.remotes.RemoteHealthStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -101,6 +102,15 @@ class RemotePathAndSyncDiffTest {
         assertEquals(listOf("changed.txt"), diff.toUpdateOrCheck.map { it.path })
         assertEquals(650L, diff.copyTotalBytes)
         assertEquals(1, diff.unchangedCount)
+    }
+
+    @Test
+    fun `sync dry run requires stats and exact file delete count`() {
+        assertTrue(SyncDiffCalculator.isDryRunReliable(true, 0, 2, 2))
+        assertFalse(SyncDiffCalculator.isDryRunReliable(false, null, null, 2))
+        assertFalse(SyncDiffCalculator.isDryRunReliable(true, 1, 2, 2))
+        assertFalse(SyncDiffCalculator.isDryRunReliable(true, 0, 1, 2))
+        assertFalse(SyncDiffCalculator.isDryRunReliable(true, 0, null, 0))
     }
 
     private fun entry(path: String, size: Long, isDir: Boolean = false) = RemoteEntry(

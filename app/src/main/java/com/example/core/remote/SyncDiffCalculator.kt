@@ -21,6 +21,10 @@ data class SyncDiffPreview(
 
 object SyncDiffCalculator {
 
+    /** A dry-run is executable only when stats are present, error-free and agree with the independent file diff. */
+    fun isDryRunReliable(statsAvailable: Boolean, statsErrors: Int?, statsDeletes: Int?, expectedFileDeletes: Int): Boolean =
+        statsAvailable && statsErrors == 0 && statsDeletes != null && statsDeletes == expectedFileDeletes
+
     fun compute(
         srcEntries: List<RemoteEntry>,
         dstEntries: List<RemoteEntry>,

@@ -24,6 +24,7 @@ import com.example.core.ui.theme.ThemeMode
 import com.example.core.update.UpdateStatus
 import com.example.data.db.DiagnosticLogEntity
 import com.example.data.preferences.AppPreferences
+import java.io.File
 import com.example.engine.EngineStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -174,8 +175,15 @@ class MainViewModel(
         val dbPaths = runCatching {
             container.database.transferTaskDao().getActiveStagedPaths().toSet()
         }.getOrDefault(emptySet())
+        val activeDownloadPaths = runCatching {
+            container.database.transferTaskDao().getInFlight()
+                .asSequence()
+                .filter { it.direction == "REMOTE_TO_LOCAL" && it.state == "UPLOADING" }
+                .map { File(container.configVault.tempDir, "dl_${it.id}.part").canonicalPath }
+                .toSet()
+        }.getOrDefault(emptySet())
         val openPaths = container.activeTempRegistry.snapshotProtectedPaths()
-        return dbPaths + openPaths
+        return dbPaths + activeDownloadPaths + openPaths
     }
 
     fun initializeOrVerifyVault() {

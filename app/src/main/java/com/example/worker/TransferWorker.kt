@@ -133,19 +133,28 @@ class TransferWorker(
                 ),
             )
 
-            val shouldRetry = processSingleTask(
-                initialTask = initialTask,
-                rcClient = c.rcClient,
-                saf = saf,
-                verifier = verifier,
-                taskDao = taskDao,
-                historyDao = historyDao,
-                folderDao = folderDao,
-                logDao = logDao,
-                tempDir = c.configVault.tempDir,
-                taskIndex = index + 1,
-                totalTasks = pending.size,
-            )
+            // Protect remote-download .part files for the full task lifetime; manual and periodic cleanup share this registry.
+            val activeDownloadTemp = if (initialTask.direction == TransferDirection.REMOTE_TO_LOCAL.name) {
+                File(c.configVault.tempDir, "dl_${initialTask.id}.part")
+            } else null
+            activeDownloadTemp?.let(c.activeTempRegistry::markInUse)
+            val shouldRetry = try {
+                processSingleTask(
+                    initialTask = initialTask,
+                    rcClient = c.rcClient,
+                    saf = saf,
+                    verifier = verifier,
+                    taskDao = taskDao,
+                    historyDao = historyDao,
+                    folderDao = folderDao,
+                    logDao = logDao,
+                    tempDir = c.configVault.tempDir,
+                    taskIndex = index + 1,
+                    totalTasks = pending.size,
+                )
+            } finally {
+                activeDownloadTemp?.let(c.activeTempRegistry::release)
+            }
             if (shouldRetry) anyRetryNeeded = true
         }
 

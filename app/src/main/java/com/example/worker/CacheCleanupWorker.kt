@@ -9,6 +9,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.KiwaSyncApplication
 import com.example.core.storage.CacheManager
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 
@@ -38,8 +39,15 @@ class CacheCleanupWorker(
         val activeTaskPaths = runCatching {
             container.database.transferTaskDao().getActiveStagedPaths().toSet()
         }.getOrDefault(emptySet())
+        val activeDownloadPaths = runCatching {
+            container.database.transferTaskDao().getInFlight()
+                .asSequence()
+                .filter { it.direction == "REMOTE_TO_LOCAL" && it.state == "UPLOADING" }
+                .map { File(container.configVault.tempDir, "dl_${it.id}.part").canonicalPath }
+                .toSet()
+        }.getOrDefault(emptySet())
         val activeOpenPaths = container.activeTempRegistry.snapshotProtectedPaths()
-        val protectedPaths = activeTaskPaths + activeOpenPaths
+        val protectedPaths = activeTaskPaths + activeDownloadPaths + activeOpenPaths
 
         val res = container.cacheManager.cleanupTemporaryCaches(
             maxTempBytes = prefs.tempCacheLimitMb * CacheManager.BYTES_PER_MIB,
