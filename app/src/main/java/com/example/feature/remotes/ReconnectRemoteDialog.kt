@@ -126,6 +126,18 @@ fun ReconnectRemoteDialog(
                         modifier = Modifier.testTag("reconnect_status_message"),
                     )
 
+                    if (state.phase == ReconnectPhase.AUTHENTICATING ||
+                        state.phase == ReconnectPhase.WAITING_OAUTH_BROWSER
+                    ) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Consultas RC a rclone: ${state.oauthPollAttempts} · servidor OAuth: ${state.oauthServerStatus ?: "sin respuesta"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.textSecondary,
+                            modifier = Modifier.testTag("reconnect_oauth_diagnostics"),
+                        )
+                    }
+
                     state.verificationSummary?.let { summary ->
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
