@@ -294,7 +294,10 @@ class RemoteReconnectController(
                 val statusRes = rcClient.getOAuthStatus()
                 statusRes.onSuccess { st ->
                     val url = st.authUrl
-                    if (st.running && !url.isNullOrBlank() && OAuthFlowHelper.isSafeBrowserUrl(url)) {
+                    // Some rclone builds briefly report a transitional status while the
+                    // local callback server is already publishing its URL. The URL is the
+                    // decisive signal; do not require status == "running" as well.
+                    if (!url.isNullOrBlank() && OAuthFlowHelper.isSafeBrowserUrl(url)) {
                         urlCaptured = true
                         _state.update { current ->
                             if (!current.isActive) {
@@ -316,12 +319,22 @@ class RemoteReconnectController(
                 }.onFailure { err ->
                     val safe = LogSanitizer.sanitize(err.message.orEmpty())
                     if (safe.contains("404") || safe.contains("unknown", ignoreCase = true) || safe.contains("not found", ignoreCase = true)) {
+                        // A transient/missing status endpoint must not terminate this
+                        // polling coroutine: doing so leaves the dialog stuck forever in
+                        // AUTHENTICATING and prevents the timeout from ever being reached.
                         _state.update { current ->
                             if (!current.isActive) current else current.copy(
-                                statusMessage = "Esperando respuesta del proceso OAuth de rclone (endpoint oauthstatus no disponible en esta versión).",
+                                statusMessage = "rclone aún no publica la URL OAuth (consulta config/oauthstatus no disponible). Reintentando…",
+                                error = "No se pudo consultar config/oauthstatus: $safe",
                             )
                         }
-                        return@launch
+                    } else {
+                        _state.update { current ->
+                            if (!current.isActive) current else current.copy(
+                                statusMessage = "Esperando la URL de autorización de rclone…",
+                                error = safe.takeIf { it.isNotBlank() },
+                            )
+                        }
                     }
                 }
 
