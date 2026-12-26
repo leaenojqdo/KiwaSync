@@ -35,9 +35,11 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -264,14 +266,36 @@ fun RemotesScreen(
                             KiwaStatusBadge(label = remote.type.uppercase(), tone = StatusTone.INFO)
                         }
 
-                        if (remote.testStatus != null || remote.quota != null) {
+                        if (remote.healthStatus != RemoteHealthStatus.UNKNOWN || remote.testStatus != null || remote.quota != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
+                                if (remote.healthStatus != RemoteHealthStatus.UNKNOWN) {
+                                    val tone = when (remote.healthStatus) {
+                                        RemoteHealthStatus.CONNECTED -> StatusTone.SUCCESS
+                                        RemoteHealthStatus.AUTH_EXPIRED,
+                                        RemoteHealthStatus.PERMISSION_DENIED,
+                                        RemoteHealthStatus.CONFIG_ERROR,
+                                        -> StatusTone.DANGER
+                                        RemoteHealthStatus.NETWORK_ERROR,
+                                        RemoteHealthStatus.UNAVAILABLE,
+                                        -> StatusTone.WARNING
+                                        RemoteHealthStatus.UNKNOWN -> StatusTone.NEUTRAL
+                                    }
+                                    KiwaStatusBadge(label = remote.healthStatus.label, tone = tone)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
                                 remote.testStatus?.let { statusText ->
                                     Text(
                                         text = statusText,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = if (statusText.startsWith("Error")) p.statusDanger else p.statusSuccess,
+                                        color = when (remote.healthStatus) {
+                                            RemoteHealthStatus.CONNECTED -> p.statusSuccess
+                                            RemoteHealthStatus.NETWORK_ERROR,
+                                            RemoteHealthStatus.UNAVAILABLE,
+                                            -> p.statusWarning
+                                            RemoteHealthStatus.UNKNOWN -> if (statusText.startsWith("Error")) p.statusDanger else p.textSecondary
+                                            else -> p.statusDanger
+                                        },
                                     )
                                 }
                                 remote.quota?.let { q ->
@@ -306,16 +330,74 @@ fun RemotesScreen(
                                 modifier = Modifier.weight(1.15f),
                             )
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(onClick = { viewModel.openEditWizard(remote) }) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "Editar remoto", tint = p.textSecondary)
-                            }
-                            IconButton(onClick = { remoteToDelete = remote.name }) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Eliminar remoto", tint = p.statusDanger)
+                            var menuExpanded by remember(remote.name) { mutableStateOf(false) }
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.testTag("remote_actions_menu_${remote.name}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MoreVert,
+                                        contentDescription = "Más acciones para ${remote.name}",
+                                        tint = p.textSecondary,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Reconectar") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.VpnKey,
+                                                contentDescription = null,
+                                                tint = p.primary,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.startReconnect(remote)
+                                        },
+                                        modifier = Modifier.testTag("reconnect_remote_action_${remote.name}"),
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Editar") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Edit,
+                                                contentDescription = null,
+                                                tint = p.textSecondary,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.openEditWizard(remote)
+                                        },
+                                        modifier = Modifier.testTag("edit_remote_action_${remote.name}"),
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Eliminar", color = p.statusDanger) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Delete,
+                                                contentDescription = null,
+                                                tint = p.statusDanger,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            remoteToDelete = remote.name
+                                        },
+                                        modifier = Modifier.testTag("delete_remote_action_${remote.name}"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -338,6 +420,19 @@ fun RemotesScreen(
             onOpenOAuth = { url -> viewModel.openOAuthUrlInCustomTab(context, url) },
             onSubmit = viewModel::submitWizardStep,
             onDismiss = viewModel::closeWizard,
+        )
+    }
+
+    if (state.showReconnectDialog) {
+        ReconnectRemoteDialog(
+            state = state.reconnect,
+            onAnswerChange = viewModel::updateReconnectAnswer,
+            onSubmitAnswer = viewModel::submitReconnectAnswer,
+            onOpenOAuth = { url -> viewModel.openOAuthUrlInCustomTab(context, url) },
+            onAutoOAuthOpened = viewModel::markReconnectOAuthOpened,
+            onEditCredentials = viewModel::openEditFromReconnect,
+            onCancel = viewModel::cancelReconnect,
+            onDismiss = viewModel::dismissReconnectDialog,
         )
     }
 
@@ -663,7 +758,7 @@ private fun RemoteWizardDialog(
 
 
 @Composable
-private fun RcloneDynamicOptionField(
+internal fun RcloneDynamicOptionField(
     option: com.example.engine.RcloneProviderOption,
     value: String,
     onValueChange: (String) -> Unit,

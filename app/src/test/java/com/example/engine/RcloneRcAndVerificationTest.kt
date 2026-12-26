@@ -223,4 +223,65 @@ class RcloneRcAndVerificationTest {
         assertEquals(1, rootEntries.size)
         assertEquals("Fotos", rootEntries.first().name)
     }
+
+    @Test
+    fun rcClient_sendsContinuationInsideOptAndHandlesOAuthEndpoints() = runTest {
+        val capturedCalls = mutableListOf<Pair<String, String>>()
+        val fake = FakeRcloneEngine { method, inputJson ->
+            capturedCalls += method to inputJson
+            when (method) {
+                "config/update" -> RcCallResult(200, """{"State":"","Option":null,"Error":""}""")
+                "config/create" -> RcCallResult(200, """{"State":"","Option":null,"Error":""}""")
+                "config/oauthstatus" -> RcCallResult(
+                    200,
+                    """{"status":"running","authUrl":"http://127.0.0.1:53682/auth?state=opaque_state"}""",
+                )
+                "config/oauthstop" -> RcCallResult(200, """{}""")
+                else -> RcCallResult(404, """{"error":"unexpected $method"}""")
+            }
+        }
+        val client = RcloneRcClient(fake)
+
+        client.updateRemote(
+            name = "gdrive",
+            parameters = emptyMap(),
+            nonInteractive = true,
+            all = false,
+            state = "*oauth-islocal,teamdrive,,",
+            result = "true",
+        ).getOrThrow()
+
+        val updateBody = org.json.JSONObject(capturedCalls.first { it.first == "config/update" }.second)
+        assertTrue(!updateBody.has("state"))
+        assertTrue(!updateBody.has("result"))
+        val updateOpt = updateBody.getJSONObject("opt")
+        assertEquals(true, updateOpt.getBoolean("nonInteractive"))
+        assertEquals(true, updateOpt.getBoolean("continue"))
+        assertEquals("*oauth-islocal,teamdrive,,", updateOpt.getString("state"))
+        assertEquals("true", updateOpt.getString("result"))
+        assertTrue(!updateOpt.has("all"))
+
+        client.createRemote(
+            name = "dropbox_new",
+            type = "dropbox",
+            parameters = emptyMap(),
+            nonInteractive = true,
+            state = "*oauth,,,",
+            result = "true",
+        ).getOrThrow()
+        val createBody = org.json.JSONObject(capturedCalls.first { it.first == "config/create" }.second)
+        assertTrue(!createBody.has("state"))
+        assertTrue(!createBody.has("result"))
+        val createOpt = createBody.getJSONObject("opt")
+        assertEquals(true, createOpt.getBoolean("continue"))
+        assertEquals("*oauth,,,", createOpt.getString("state"))
+        assertEquals("true", createOpt.getString("result"))
+
+        val status = client.getOAuthStatus().getOrThrow()
+        assertTrue(status.running)
+        assertEquals("running", status.status)
+        assertEquals("http://127.0.0.1:53682/auth?state=opaque_state", status.authUrl)
+
+        assertTrue(client.stopOAuth().isSuccess)
+    }
 }

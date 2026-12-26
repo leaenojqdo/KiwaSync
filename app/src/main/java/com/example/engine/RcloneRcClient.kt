@@ -72,6 +72,13 @@ data class ConfigWizardResponse(
 )
 
 @Immutable
+data class OAuthServerStatus(
+    val running: Boolean,
+    val status: String,
+    val authUrl: String?,
+)
+
+@Immutable
 data class FsInfo(
     val name: String,
     val root: String,
@@ -210,13 +217,17 @@ class RcloneRcClient(
         val paramsJson = JSONObject().apply {
             parameters.forEach { (k, v) -> put(k, v) }
         }
+        val opt = buildUpdateRemoteOpt(
+            nonInteractive = nonInteractive,
+            all = false,
+            state = state,
+            result = result,
+        )
         val body = JSONObject()
             .put("name", name)
             .put("type", type)
             .put("parameters", paramsJson)
-            .put("opt", JSONObject().put("nonInteractive", nonInteractive))
-        if (!state.isNullOrEmpty()) body.put("state", state)
-        if (result != null) body.put("result", result)
+            .put("opt", opt)
         return rpcJson("config/create", body).mapCatching(::parseWizardResponse)
     }
 
@@ -224,19 +235,54 @@ class RcloneRcClient(
         name: String,
         parameters: Map<String, String>,
         nonInteractive: Boolean = true,
+        all: Boolean = false,
         state: String? = null,
         result: String? = null,
     ): Result<ConfigWizardResponse> {
         val paramsJson = JSONObject().apply {
             parameters.forEach { (k, v) -> put(k, v) }
         }
+        val opt = buildUpdateRemoteOpt(
+            nonInteractive = nonInteractive,
+            all = all,
+            state = state,
+            result = result,
+        )
         val body = JSONObject()
             .put("name", name)
             .put("parameters", paramsJson)
-            .put("opt", JSONObject().put("nonInteractive", nonInteractive))
-        if (!state.isNullOrEmpty()) body.put("state", state)
-        if (result != null) body.put("result", result)
+            .put("opt", opt)
         return rpcJson("config/update", body).mapCatching(::parseWizardResponse)
+    }
+
+    suspend fun getOAuthStatus(): Result<OAuthServerStatus> =
+        rpcJson("config/oauthstatus", JSONObject()).mapCatching { obj ->
+            val status = obj.optString("status").ifBlank { "stopped" }
+            val authUrl = obj.optString("authUrl").takeIf { it.isNotBlank() }
+            OAuthServerStatus(
+                running = status.equals("running", ignoreCase = true),
+                status = status,
+                authUrl = authUrl,
+            )
+        }
+
+    suspend fun stopOAuth(): Result<Unit> =
+        rpcJson("config/oauthstop", JSONObject()).map { }
+
+    private fun buildUpdateRemoteOpt(
+        nonInteractive: Boolean,
+        all: Boolean,
+        state: String?,
+        result: String?,
+    ): JSONObject = JSONObject().apply {
+        put("nonInteractive", nonInteractive)
+        if (all) put("all", true)
+        if (!state.isNullOrEmpty()) {
+            // rclone fs/config UpdateRemoteOpt requires continue, state, and result inside "opt".
+            put("continue", true)
+            put("state", state)
+            if (result != null) put("result", result)
+        }
     }
 
     suspend fun deleteRemote(name: String): Result<Unit> =

@@ -34,6 +34,7 @@ data class RemoteSummary(
     val quota: RemoteQuota? = null,
     val fsInfo: FsInfo? = null,
     val testStatus: String? = null,
+    val healthStatus: RemoteHealthStatus = RemoteHealthStatus.UNKNOWN,
 )
 
 @Immutable
@@ -72,6 +73,8 @@ data class RemotesUiState(
     val error: String? = null,
     val showWizard: Boolean = false,
     val wizard: WizardUiState = WizardUiState(),
+    val showReconnectDialog: Boolean = false,
+    val reconnect: ReconnectUiState = ReconnectUiState(),
     val browser: BrowserUiState? = null,
 )
 
@@ -82,10 +85,42 @@ class RemotesViewModel(
     private val _uiState = MutableStateFlow(RemotesUiState())
     val uiState: StateFlow<RemotesUiState> = _uiState.asStateFlow()
 
+    private val reconnectController = RemoteReconnectController(
+        scope = viewModelScope,
+        rcClient = container.rcClient,
+        ensureEngineReady = container::ensureEngineReady,
+        verifyRemote = ::performConnectionCheck,
+        log = { level, message -> container.appendLog(level, "Remotes", message) },
+    )
+
     init {
         viewModelScope.launch {
             container.rcloneEngine.status.collect { eng ->
                 _uiState.update { it.copy(engineStatus = eng) }
+            }
+        }
+        viewModelScope.launch {
+            reconnectController.state.collect { rec ->
+                _uiState.update { current ->
+                    val updatedRemotes = if (rec.remoteName.isNotBlank() &&
+                        rec.healthStatus != RemoteHealthStatus.UNKNOWN &&
+                        (rec.phase == ReconnectPhase.COMPLETED || rec.phase == ReconnectPhase.ERROR)
+                    ) {
+                        current.remotes.map { r ->
+                            if (r.name == rec.remoteName) {
+                                r.copy(
+                                    healthStatus = rec.healthStatus,
+                                    testStatus = rec.verificationSummary ?: rec.error ?: r.testStatus,
+                                )
+                            } else {
+                                r
+                            }
+                        }
+                    } else {
+                        current.remotes
+                    }
+                    current.copy(reconnect = rec, remotes = updatedRemotes)
+                }
             }
         }
         viewModelScope.launch {
@@ -124,9 +159,15 @@ class RemotesViewModel(
             val dump = dumpRes.getOrDefault(emptyMap())
             val names = namesRes.getOrDefault(emptyList())
 
+            val existingByName = _uiState.value.remotes.associateBy { it.name }
             val summaries = names.map { name ->
                 val type = dump[name]?.get("type").orEmpty().ifBlank { "desconocido" }
-                RemoteSummary(name = name, type = type)
+                val previous = existingByName[name]
+                if (previous != null && previous.type == type) {
+                    previous
+                } else {
+                    RemoteSummary(name = name, type = type)
+                }
             }
 
             val err = providersRes.exceptionOrNull()?.message
@@ -286,7 +327,7 @@ class RemotesViewModel(
                             )
                         }
                     } else if (resp.state.isNotBlank() && resp.option != null) {
-                        val urlMatch = Regex("""https?://[^\s"']+""").find(resp.option.help)?.value
+                        val urlMatch = OAuthFlowHelper.extractHttpUrl(resp.option.help)
                         _uiState.update {
                             it.copy(
                                 wizard = it.wizard.copy(
@@ -325,80 +366,154 @@ class RemotesViewModel(
         }
     }
 
+    fun startReconnect(summary: RemoteSummary) {
+        val provider = _uiState.value.providers.firstOrNull {
+            it.name.equals(summary.type, ignoreCase = true) ||
+                it.prefix.equals(summary.type, ignoreCase = true)
+        }
+        val started = reconnectController.start(summary, provider)
+        if (!started) {
+            _uiState.update {
+                it.copy(
+                    showReconnectDialog = true,
+                    message = "Ya hay un proceso de reconexión en curso para '${reconnectController.state.value.remoteName}'.",
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(showReconnectDialog = true, error = null) }
+    }
+
+    fun updateReconnectAnswer(value: String) {
+        reconnectController.updatePendingAnswer(value)
+    }
+
+    fun submitReconnectAnswer() {
+        reconnectController.submitAnswer()
+    }
+
+    fun markReconnectOAuthOpened() {
+        reconnectController.markOAuthUrlOpened()
+    }
+
+    fun cancelReconnect() {
+        reconnectController.cancel()
+    }
+
+    fun dismissReconnectDialog() {
+        if (reconnectController.state.value.isActive) {
+            reconnectController.cancel()
+        }
+        _uiState.update { it.copy(showReconnectDialog = false) }
+        reconnectController.reset()
+    }
+
+    fun openEditFromReconnect() {
+        val remoteName = reconnectController.state.value.remoteName
+        val summary = _uiState.value.remotes.firstOrNull { it.name == remoteName } ?: return
+        dismissReconnectDialog()
+        openEditWizard(summary)
+    }
+
     fun openOAuthUrlInCustomTab(context: Context, url: String) {
+        if (!OAuthFlowHelper.isSafeBrowserUrl(url)) return
         val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return
-        if (parsed.scheme != "https" && parsed.scheme != "http") return
         runCatching {
             CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, parsed)
         }.onFailure { error ->
-            _uiState.update { it.copy(error = "No se pudo abrir Custom Tab: ${error.message}") }
+            val safeErr = LogSanitizer.sanitize(error.message ?: "error desconocido")
+            _uiState.update { it.copy(error = "No se pudo abrir Custom Tab: $safeErr") }
         }
     }
 
     fun testRemoteConnection(name: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(testingRemote = name, error = null) }
-            val eng = container.ensureEngineReady()
-            if (eng !is EngineStatus.Ready) {
-                val msg = when (eng) {
-                    is EngineStatus.NotBundled -> "Error: librclone.aar no está incluido en esta compilación."
-                    is EngineStatus.Error -> "Error: ${LogSanitizer.sanitize(eng.message)}"
-                    else -> "Error: motor rclone no listo."
-                }
-                _uiState.update { state ->
-                    state.copy(
-                        testingRemote = null,
-                        remotes = state.remotes.map { r -> if (r.name == name) r.copy(testStatus = msg) else r },
-                    )
-                }
-                return@launch
-            }
-
-            // Use real rclone RC operations: fsInfo (backend metadata) + list root (actual network/auth probe)
-            val infoRes = container.rcClient.fsInfo(name)
-            val listRes = if (infoRes.isSuccess) {
-                container.rcClient.list(name, remotePath = "", recursive = false, showHash = false)
-            } else {
-                Result.failure(infoRes.exceptionOrNull() ?: IllegalStateException("fsinfo falló"))
-            }
-            val aboutRes = if (listRes.isSuccess) {
-                container.rcClient.about(name)
-            } else {
-                Result.failure(IllegalStateException("about omitido"))
-            }
-
-            val statusMessage = when {
-                infoRes.isFailure -> "Error: ${LogSanitizer.sanitize(infoRes.exceptionOrNull()?.message ?: "no se pudo consultar fsinfo")}"
-                listRes.isFailure -> "Error de conexión/autenticación: ${LogSanitizer.sanitize(listRes.exceptionOrNull()?.message ?: "fallo al listar raíz")}"
-                else -> {
-                    val info = infoRes.getOrThrow()
-                    val count = listRes.getOrThrow().size
-                    val hashes = if (info.hashes.isEmpty()) "sin hashes" else info.hashes.joinToString(",")
-                    "Conexión OK · $count elementos en raíz · hashes: $hashes"
-                }
-            }
-
-            container.appendLog(
-                level = if (statusMessage.startsWith("Error")) "WARN" else "INFO",
-                tag = "Remotes",
-                message = "Prueba conexión '$name': $statusMessage",
-            )
-
+            val check = performConnectionCheck(name)
             _uiState.update { state ->
                 val updated = state.remotes.map { r ->
                     if (r.name != name) {
                         r
                     } else {
                         r.copy(
-                            fsInfo = infoRes.getOrNull(),
-                            quota = aboutRes.getOrNull(),
-                            testStatus = statusMessage,
+                            fsInfo = check.fsInfo,
+                            quota = check.quota,
+                            testStatus = check.statusMessage,
+                            healthStatus = check.healthStatus,
                         )
                     }
                 }
                 state.copy(testingRemote = null, remotes = updated)
             }
         }
+    }
+
+    private suspend fun performConnectionCheck(name: String): RemoteConnectionCheck {
+        val eng = container.ensureEngineReady()
+        if (eng !is EngineStatus.Ready) {
+            val msg = when (eng) {
+                is EngineStatus.NotBundled -> "Error: librclone.aar no está incluido en esta compilación."
+                is EngineStatus.Error -> "Error: ${LogSanitizer.sanitize(eng.message)}"
+                else -> "Error: motor rclone no listo."
+            }
+            return RemoteConnectionCheck(
+                healthStatus = RemoteHealthStatus.UNAVAILABLE,
+                statusMessage = msg,
+            )
+        }
+
+        // Use real rclone RC operations: fsInfo (backend metadata) + list root (actual network/auth probe)
+        val infoRes = container.rcClient.fsInfo(name)
+        val listRes = if (infoRes.isSuccess) {
+            container.rcClient.list(name, remotePath = "", recursive = false, showHash = false)
+        } else {
+            Result.failure(infoRes.exceptionOrNull() ?: IllegalStateException("fsinfo falló"))
+        }
+        val aboutRes = if (listRes.isSuccess) {
+            container.rcClient.about(name)
+        } else {
+            Result.failure(IllegalStateException("about omitido"))
+        }
+
+        val check = when {
+            infoRes.isFailure -> {
+                val err = infoRes.exceptionOrNull()
+                val safeMsg = LogSanitizer.sanitize(err?.message ?: "no se pudo consultar fsinfo")
+                val health = RemoteErrorClassifier.classify(err, safeMsg)
+                RemoteConnectionCheck(
+                    healthStatus = health,
+                    statusMessage = "${health.label}: $safeMsg",
+                )
+            }
+            listRes.isFailure -> {
+                val err = listRes.exceptionOrNull()
+                val safeMsg = LogSanitizer.sanitize(err?.message ?: "fallo al listar raíz")
+                val health = RemoteErrorClassifier.classify(err, safeMsg)
+                RemoteConnectionCheck(
+                    healthStatus = health,
+                    statusMessage = "${health.label}: $safeMsg",
+                    fsInfo = infoRes.getOrNull(),
+                )
+            }
+            else -> {
+                val info = infoRes.getOrThrow()
+                val count = listRes.getOrThrow().size
+                val hashes = if (info.hashes.isEmpty()) "sin hashes" else info.hashes.joinToString(",")
+                RemoteConnectionCheck(
+                    healthStatus = RemoteHealthStatus.CONNECTED,
+                    statusMessage = "Conexión OK · $count elementos en raíz · hashes: $hashes",
+                    fsInfo = info,
+                    quota = aboutRes.getOrNull(),
+                )
+            }
+        }
+
+        container.appendLog(
+            level = if (check.healthStatus == RemoteHealthStatus.CONNECTED) "INFO" else "WARN",
+            tag = "Remotes",
+            message = "Prueba conexión '$name' (${check.healthStatus.name}): ${check.statusMessage}",
+        )
+        return check
     }
 
     fun deleteRemote(name: String) {
