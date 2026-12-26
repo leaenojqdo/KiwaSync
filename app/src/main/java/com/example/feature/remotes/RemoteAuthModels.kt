@@ -195,6 +195,8 @@ data class ReconnectUiState(
     val configPreserved: Boolean = true,
     val verificationSummary: String? = null,
     val healthStatus: RemoteHealthStatus = RemoteHealthStatus.UNKNOWN,
+    val oauthPollAttempts: Int = 0,
+    val oauthServerStatus: String? = null,
 ) {
     val isActive: Boolean
         get() = phase == ReconnectPhase.STARTING ||
