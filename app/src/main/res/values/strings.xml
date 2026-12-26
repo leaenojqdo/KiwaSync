@@ -7,5 +7,5 @@
     <string name="nav_transfers">Transferencias</string>
     <string name="nav_settings">Ajustes</string>
     <string name="local_servers_channel_name">Servidores locales</string>
-    <string name="local_servers_channel_desc">Mantiene activos los servidores WebDAV y HTTP de rclone en segundo plano.</string>
+    <string name="local_servers_channel_desc">Mantiene activos los servidores WebDAV, HTTP y DLNA de rclone en segundo plano.</string>
 </resources>

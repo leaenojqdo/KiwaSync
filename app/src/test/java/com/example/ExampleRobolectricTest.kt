@@ -49,9 +49,14 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Compartir en red").assertIsDisplayed()
         composeRule.onNodeWithTag("servers_create_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("servers_create_dlna_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("server_dlna_friendly_name_input").assertExists()
+        composeRule.onNodeWithTag("server_dlna_interval_input").assertExists()
+        composeRule.onNodeWithText("Cancelar").performClick()
+        composeRule.waitForIdle()
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Protocolos preparados en arquitectura"))
         composeRule.onNodeWithText("FTP").assertExists()
-        composeRule.onNodeWithText("DLNA / UPnP").assertExists()
 
         // Navigate to Transfers tab
         composeRule.onNodeWithTag("nav_tab_transfers").performClick()

@@ -56,6 +56,12 @@ class LocalServerRepository(
                     authUsername = if (config.authEnabled) config.authUsername.trim() else "",
                     authPasswordEnc = sealedPassword,
                     vfsCachePreset = config.vfsCachePreset.storageValue,
+                    dlnaUuid = existing?.dlnaUuid?.takeIf { it.isNotBlank() }
+                        ?: config.dlnaUuid.takeIf { it.isNotBlank() }
+                        ?: com.example.core.dlna.DlnaDeviceXml.generateStableUuid(),
+                    dlnaFriendlyName = config.dlnaFriendlyName.trim(),
+                    dlnaInterfaceName = config.dlnaInterfaceName.trim(),
+                    dlnaAnnounceIntervalSec = config.dlnaAnnounceIntervalSec.coerceIn(30, 3600),
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now,
                 )
@@ -117,6 +123,10 @@ class LocalServerRepository(
             authUsername = s.authUsername,
             hasStoredPassword = s.authPasswordEnc != null && s.authPasswordEnc.isNotEmpty(),
             vfsCachePreset = VfsCachePreset.fromStorage(s.vfsCachePreset),
+            dlnaUuid = s.dlnaUuid,
+            dlnaFriendlyName = s.dlnaFriendlyName,
+            dlnaInterfaceName = s.dlnaInterfaceName,
+            dlnaAnnounceIntervalSec = s.dlnaAnnounceIntervalSec,
             createdAt = s.createdAt,
             updatedAt = s.updatedAt,
         )

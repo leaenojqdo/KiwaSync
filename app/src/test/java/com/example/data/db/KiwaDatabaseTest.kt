@@ -221,7 +221,7 @@ class KiwaDatabaseTest {
         rawDb.close()
 
         val migrated = Room.databaseBuilder(context, KiwaDatabase::class.java, dbName)
-            .addMigrations(KiwaDatabase.MIGRATION_1_2)
+            .addMigrations(KiwaDatabase.MIGRATION_1_2, KiwaDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
         try {
@@ -229,6 +229,100 @@ class KiwaDatabaseTest {
             assertEquals("DCIM", existingFolder?.displayName)
             assertEquals(1024L, existingFolder?.totalFreedBytes)
             assertEquals(0, kotlinx.coroutines.runBlocking { migrated.localServerDao().getAllWithSources().size })
+        } finally {
+            migrated.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun migration2To3_preservesExistingServersAndAddsDlnaColumns() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_test_kiwa_v2_v3.db"
+        context.deleteDatabase(dbName)
+        val rawDb = context.openOrCreateDatabase(dbName, Context.MODE_PRIVATE, null)
+        rawDb.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `saf_folders` (
+                `treeUri` TEXT NOT NULL PRIMARY KEY, `displayName` TEXT NOT NULL, `remoteName` TEXT NOT NULL,
+                `remoteSubPath` TEXT NOT NULL, `conflictPolicy` TEXT NOT NULL, `deleteAfterVerify` INTEGER NOT NULL,
+                `verifyWithHash` INTEGER NOT NULL, `hasPermission` INTEGER NOT NULL, `totalFreedBytes` INTEGER NOT NULL,
+                `lastScannedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `transfer_tasks` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `jobGroupId` TEXT NOT NULL, `direction` TEXT NOT NULL,
+                `sourceUri` TEXT NOT NULL, `sourceName` TEXT NOT NULL, `relativePath` TEXT NOT NULL,
+                `sourceSizeBytes` INTEGER NOT NULL, `sourceLastModified` INTEGER NOT NULL, `sourceSha256` TEXT,
+                `sourceMd5` TEXT, `sourceSha1` TEXT, `stagedFilePath` TEXT, `remoteName` TEXT NOT NULL,
+                `remotePath` TEXT NOT NULL, `conflictPolicy` TEXT NOT NULL, `deleteSourceAfterVerify` INTEGER NOT NULL,
+                `canSafDelete` INTEGER NOT NULL, `state` TEXT NOT NULL, `bytesTransferred` INTEGER NOT NULL,
+                `speedBytesPerSec` REAL NOT NULL, `remoteSizeBytes` INTEGER, `remoteHashType` TEXT,
+                `remoteHashValue` TEXT, `verificationMethod` TEXT, `verificationPassed` INTEGER NOT NULL,
+                `rcloneJobId` INTEGER, `retryCount` INTEGER NOT NULL, `maxRetries` INTEGER NOT NULL,
+                `errorMessage` TEXT, `safFolderTreeUri` TEXT, `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL, `completedAt` INTEGER
+            )
+            """.trimIndent(),
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `transfer_history` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `taskId` INTEGER NOT NULL, `sourceName` TEXT NOT NULL,
+                `destination` TEXT NOT NULL, `direction` TEXT NOT NULL, `sizeBytes` INTEGER NOT NULL,
+                `finalState` TEXT NOT NULL, `verificationMethod` TEXT, `sourceDeleted` INTEGER NOT NULL,
+                `freedBytes` INTEGER NOT NULL, `detailMessage` TEXT, `recordedAt` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `diagnostic_logs` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `level` TEXT NOT NULL, `tag` TEXT NOT NULL,
+                `sanitizedMessage` TEXT NOT NULL, `timestamp` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `local_servers` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `protocol` TEXT NOT NULL,
+                `targetMode` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `remotePath` TEXT NOT NULL,
+                `listenAddress` TEXT NOT NULL, `port` INTEGER NOT NULL, `readOnly` INTEGER NOT NULL,
+                `authEnabled` INTEGER NOT NULL, `authUsername` TEXT NOT NULL, `authPasswordEnc` BLOB,
+                `vfsCachePreset` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `server_sources` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `serverId` INTEGER NOT NULL,
+                `mountName` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `remotePath` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL,
+                FOREIGN KEY(`serverId`) REFERENCES `local_servers`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_server_sources_serverId` ON `server_sources` (`serverId`)")
+        rawDb.execSQL(
+            "INSERT INTO local_servers VALUES (1, 'Kodi WebDAV', 'webdav', 'single', 'gdrive', 'Cine', '127.0.0.1', 8080, 1, 0, '', NULL, 'off', 100, 100)",
+        )
+        rawDb.version = 2
+        rawDb.close()
+
+        val migrated = Room.databaseBuilder(context, KiwaDatabase::class.java, dbName)
+            .addMigrations(KiwaDatabase.MIGRATION_1_2, KiwaDatabase.MIGRATION_2_3)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val server = kotlinx.coroutines.runBlocking { migrated.localServerDao().findWithSourcesById(1L)?.server }
+            assertEquals("Kodi WebDAV", server?.name)
+            assertEquals("webdav", server?.protocol)
+            assertEquals("", server?.dlnaUuid)
+            assertEquals(300, server?.dlnaAnnounceIntervalSec)
         } finally {
             migrated.close()
             context.deleteDatabase(dbName)

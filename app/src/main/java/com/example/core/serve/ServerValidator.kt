@@ -141,7 +141,33 @@ object ServerValidator {
             }
         }
 
-        if (isValidIpLiteral(candidate.listenAddress) && isNonLoopbackAddress(candidate.listenAddress)) {
+        if (candidate.protocol == ServerProtocol.DLNA) {
+            if (isValidIpLiteral(candidate.listenAddress)) {
+                val cleanIp = candidate.listenAddress.trim().trim('[', ']')
+                val isAllowedLan = isLoopbackAddress(cleanIp) ||
+                    isWildcardAddress(cleanIp) ||
+                    NetworkAddressProvider.isPrivateIpv4(cleanIp)
+                if (!isAllowedLan) {
+                    errors += "DLNA solo se permite en redes locales privadas (RFC1918), 0.0.0.0 (LAN) o 127.0.0.1 para pruebas."
+                }
+            }
+            if (candidate.dlnaAnnounceIntervalSec !in 30..3600) {
+                errors += "El intervalo de anuncio SSDP debe estar entre 30 y 3600 segundos."
+            }
+            val dupFriendly = existingServers.firstOrNull { other ->
+                other.id != candidate.id &&
+                    other.protocol == ServerProtocol.DLNA &&
+                    other.effectiveDlnaFriendlyName.equals(candidate.effectiveDlnaFriendlyName, ignoreCase = true)
+            }
+            if (dupFriendly != null) {
+                warnings += "Otro servidor DLNA ('${dupFriendly.name}') usa el mismo nombre visible; usa nombres distintos para evitar colisión de UUID en rclone."
+            }
+            if (isLoopbackAddress(candidate.listenAddress)) {
+                warnings += "DLNA en 127.0.0.1 solo sirve para pruebas locales; los televisores necesitan tu IP Wi-Fi/LAN."
+            } else {
+                warnings += "Aviso DLNA: cualquier televisor o dispositivo en la misma red local podrá explorar y reproducir el contenido compartido (solo lectura, sin contraseña)."
+            }
+        } else if (isValidIpLiteral(candidate.listenAddress) && isNonLoopbackAddress(candidate.listenAddress)) {
             warnings += if (!candidate.authEnabled) {
                 "Advertencia de seguridad: escuchando fuera de 127.0.0.1 sin contraseña. Cualquier dispositivo en la misma red podrá acceder al contenido."
             } else {

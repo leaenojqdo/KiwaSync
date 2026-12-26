@@ -185,4 +185,59 @@ class ServeTargetAndValidationTest {
         )
         assertEquals(listOf("http://kodi@127.0.0.1:8081/", "http://kodi@192.168.1.25:8081/"), urls)
     }
+
+    @Test
+    fun dlna_buildsOfficialRcloneParamsWithoutHttpOnlyKeys_andEnforcesLanOnly() {
+        val dlnaCfg = LocalServerConfig(
+            id = 10,
+            name = "TV Salón",
+            protocol = ServerProtocol.DLNA,
+            targetMode = ServeTargetMode.GROUPING_COMBINE,
+            sources = listOf(
+                ServerSource(mountName = "Cine", remoteName = "crypt_movies", remotePath = "HD"),
+                ServerSource(mountName = "Fotos", remoteName = "gdrive", remotePath = "Fotos"),
+            ),
+            listenAddress = "192.168.1.50",
+            port = 7879,
+            readOnly = false, // must stay read-only effectively
+            authEnabled = true, // must be rejected/ignored for DLNA
+            authUsername = "ignored",
+            vfsCachePreset = VfsCachePreset.FULL_BOUNDED,
+            dlnaFriendlyName = "Kiwa TV Salón",
+            dlnaInterfaceName = "wlan0",
+            dlnaAnnounceIntervalSec = 300,
+        )
+
+        val params = ServeTargetBuilder.buildServeStartParams(dlnaCfg, null).getOrThrow()
+        assertEquals("dlna", params.getString("type"))
+        assertEquals("192.168.1.50:7879", params.getString("addr"))
+        assertEquals("Kiwa TV Salón", params.getString("name"))
+        assertEquals("300s", params.getString("announce_interval"))
+        assertEquals("wlan0", params.getJSONArray("interface").getString(0))
+        assertEquals("full", params.getString("vfs_cache_mode"))
+        assertEquals("512M", params.getString("vfs_cache_max_size"))
+        assertTrue(params.getString("fs").startsWith(":combine,upstreams='"))
+        // Must NOT send HTTP/WebDAV-only options rejected by rc.CheckParamsUsed in cmd/serve/dlna
+        assertFalse(params.has("read_only"))
+        assertFalse(params.has("no_seek"))
+        assertFalse(params.has("user"))
+        assertFalse(params.has("pass"))
+        assertFalse(params.has("realm"))
+        assertFalse(params.has("server_read_timeout"))
+        assertFalse(params.has("max_header_bytes"))
+
+        // Public IP rejected for DLNA
+        val publicDlna = dlnaCfg.copy(authEnabled = false, listenAddress = "8.8.8.8")
+        val pubRes = ServerValidator.validate(publicDlna, emptyList())
+        assertFalse(pubRes.isValid)
+        assertTrue(pubRes.errors.any { it.contains("RFC1918") || it.contains("privadas") })
+
+        // Duplicate friendly name warns about upstream rclone MD5 UUID collision
+        val validDlna = dlnaCfg.copy(authEnabled = false, readOnly = true)
+        val duplicateName = validDlna.copy(id = 11, port = 7880)
+        val dupRes = ServerValidator.validate(duplicateName, listOf(validDlna))
+        assertTrue(dupRes.isValid)
+        assertTrue(dupRes.warnings.any { it.contains("UUID") })
+        assertTrue(dupRes.warnings.any { it.contains("red local") })
+    }
 }

@@ -193,8 +193,60 @@ class LocalServerManagerTest {
         assertNull(state.rcloneServeId)
     }
 
+    @Test
+    fun manager_supportsSimultaneousDlnaWebdavHttp_andPreservesStableUuid() = runTest {
+        val manager = createManager()
+        val dlnaId = repository.saveServer(
+            LocalServerConfig(
+                name = "TV",
+                protocol = ServerProtocol.DLNA,
+                targetMode = ServeTargetMode.GROUPING_UNION,
+                sources = listOf(
+                    ServerSource(mountName = "a", remoteName = "gdrive", remotePath = "Videos"),
+                    ServerSource(mountName = "b", remoteName = "crypt_movies", remotePath = ""),
+                ),
+                listenAddress = "192.168.1.50",
+                port = 7879,
+                dlnaFriendlyName = "Kiwa TV",
+                dlnaInterfaceName = "wlan0",
+                dlnaAnnounceIntervalSec = 180,
+            ),
+        ).getOrThrow()
+
+        val savedFirst = repository.findServer(dlnaId)!!
+        assertTrue(savedFirst.dlnaUuid.isNotBlank())
+
+        // Editing / renaming server MUST preserve the original stable UUID
+        repository.saveServer(
+            savedFirst.copy(name = "TV Dormitorio", dlnaFriendlyName = "Kiwa Dormitorio"),
+        ).getOrThrow()
+        val savedRenamed = repository.findServer(dlnaId)!!
+        assertEquals(savedFirst.dlnaUuid, savedRenamed.dlnaUuid)
+
+        val webdavId = repository.saveServer(
+            LocalServerConfig(
+                name = "Kodi WebDAV",
+                protocol = ServerProtocol.WEBDAV,
+                remoteName = "crypt_movies",
+                port = 8080,
+            ),
+        ).getOrThrow()
+
+        assertTrue(manager.startServer(dlnaId).isSuccess)
+        assertTrue(manager.startServer(webdavId).isSuccess)
+        assertEquals(2, activeNotifications.last().size)
+        assertEquals(1, activeNotifications.last().count { it.protocol == ServerProtocol.DLNA })
+
+        // Missing "dlna" in serve/types fails honestly
+        fakeServeEngine.supportedTypesResult = Result.success(setOf("http", "webdav"))
+        manager.stopServer(dlnaId).getOrThrow()
+        val missingRes = manager.startServer(dlnaId)
+        assertTrue(missingRes.isFailure)
+        assertTrue(missingRes.exceptionOrNull()!!.message!!.contains("dlna"))
+    }
+
     private class FakeRcloneServeEngine : RcloneServeEngine {
-        var supportedTypesResult: Result<Set<String>> = Result.success(setOf("http", "webdav"))
+        var supportedTypesResult: Result<Set<String>> = Result.success(setOf("http", "webdav", "dlna"))
         var startCalls = 0
         private val active = linkedMapOf<String, ActiveRcloneServeSummary>()
 

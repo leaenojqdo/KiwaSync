@@ -33,7 +33,7 @@ class KiwaSyncContainer(private val application: Application) {
         KiwaDatabase::class.java,
         "kiwasync.db",
     )
-        .addMigrations(KiwaDatabase.MIGRATION_1_2)
+        .addMigrations(KiwaDatabase.MIGRATION_1_2, KiwaDatabase.MIGRATION_2_3)
         .fallbackToDestructiveMigration(false)
         .build()
 
@@ -47,7 +47,11 @@ class KiwaSyncContainer(private val application: Application) {
     private val _configRevision = MutableStateFlow(0)
     val configRevision: StateFlow<Int> = _configRevision.asStateFlow()
 
+    val dlnaClientTracker = com.example.core.dlna.DlnaClientTracker()
+    val dlnaDiagnosticProbe = com.example.core.dlna.DlnaDiagnosticProbe()
+
     val rcloneEngine: RcloneEngine = LibrcloneEngine { level, message ->
+        dlnaClientTracker.observeEngineLog(message)
         appScope.launch {
             runCatching {
                 database.diagnosticLogDao().insert(
@@ -86,11 +90,16 @@ class KiwaSyncContainer(private val application: Application) {
             appScope.launch { appendLog(level, "Servers", message) }
         },
         onActiveServersChanged = { activeList ->
+            val dlnaActiveCount = activeList.count { it.protocol == com.example.core.serve.ServerProtocol.DLNA }
+            if (dlnaActiveCount == 0) {
+                dlnaClientTracker.clear()
+            }
             val summary = activeList.joinToString(" · ") { it.boundAddress }.ifBlank { null }
             com.example.service.LocalServerService.syncForegroundState(
                 context = application,
                 activeCount = activeList.size,
                 summaryText = summary,
+                dlnaActiveCount = dlnaActiveCount,
             )
         },
     )

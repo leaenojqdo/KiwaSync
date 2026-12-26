@@ -5,9 +5,9 @@ import androidx.compose.runtime.Immutable
 /**
  * Extensible registry of official `rclone serve` protocols.
  *
- * Only [WEBDAV] and [HTTP] are enabled initially and registered in
- * `native/rclone-android/patches/kiwasync_env.go`. [FTP] and [DLNA] remain
- * declared as architectural descriptors so they can be activated later
+ * [WEBDAV], [HTTP], and [DLNA] are enabled and registered in
+ * `native/rclone-android/patches/kiwasync_env.go`. [FTP] remains
+ * declared as an architectural descriptor so it can be activated later
  * through the exact same `serve/` RC bridge without redesigning storage or UI.
  */
 enum class ServerProtocol(
@@ -61,9 +61,9 @@ enum class ServerProtocol(
         urlScheme = "http",
         supportsWrite = false,
         supportsBasicAuth = false,
-        implementedInKiwaSync = false,
-        kodiHint = "Próximamente: disponible en rclone oficial (cmd/serve/dlna) para televisores y reproductores UPnP.",
-        shortDescription = "Preparado en arquitectura; requiere soporte multicast/SSDP al activarse.",
+        implementedInKiwaSync = true,
+        kodiHint = "En TVs, Kodi o VLC: busca automáticamente servidores UPnP/DLNA en la misma red Wi-Fi (SSDP 239.255.255.250:1900).",
+        shortDescription = "Servidor multimedia solo lectura para TV y Kodi mediante SSDP/UPnP AV oficial de rclone. Sin transcodificación.",
     );
 
     companion object {
@@ -187,6 +187,10 @@ data class LocalServerConfig(
     val authUsername: String = "",
     val hasStoredPassword: Boolean = false,
     val vfsCachePreset: VfsCachePreset = VfsCachePreset.STREAM_OFF,
+    val dlnaUuid: String = "",
+    val dlnaFriendlyName: String = "",
+    val dlnaInterfaceName: String = "",
+    val dlnaAnnounceIntervalSec: Int = DEFAULT_DLNA_ANNOUNCE_INTERVAL_SEC,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
@@ -195,6 +199,12 @@ data class LocalServerConfig(
 
     val effectiveReadOnly: Boolean
         get() = if (!protocol.supportsWrite) true else readOnly
+
+    val effectiveDlnaFriendlyName: String
+        get() = dlnaFriendlyName.trim().ifBlank { name.trim().ifBlank { "KiwaSync Media" } }
+
+    val effectiveDlnaRcloneUuid: String
+        get() = com.example.core.dlna.DlnaDeviceXml.computeRcloneMd5Uuid(effectiveDlnaFriendlyName)
 
     fun targetDisplaySummary(): String = when (targetMode) {
         ServeTargetMode.SINGLE_REMOTE -> {
@@ -217,6 +227,7 @@ data class LocalServerConfig(
         const val DEFAULT_LISTEN_ADDRESS = "127.0.0.1"
         const val ALL_IPV4_ADDRESS = "0.0.0.0"
         const val IPV6_LOOPBACK_ADDRESS = "::1"
+        const val DEFAULT_DLNA_ANNOUNCE_INTERVAL_SEC = 300
     }
 }
 

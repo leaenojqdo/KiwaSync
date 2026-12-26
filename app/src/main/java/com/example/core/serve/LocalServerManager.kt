@@ -329,7 +329,7 @@ class LocalServerManager(
         return result
     }
 
-    private fun failStart(serverId: Long, name: String, message: String): Result<LocalServerRuntimeInfo> {
+    private suspend fun failStart(serverId: Long, name: String, message: String): Result<LocalServerRuntimeInfo> {
         val clean = LogSanitizer.sanitize(message)
         setRuntimeState(
             LocalServerRuntimeInfo(
@@ -347,13 +347,15 @@ class LocalServerManager(
         _runtimeStates.update { it + (info.serverId to info) }
     }
 
-    private fun notifyServiceLocked() {
+    private suspend fun notifyServiceLocked() {
+        val allById = repository.getAllServers().associateBy { it.id }
         val active = _runtimeStates.value.values
             .filter { it.state == LocalServerState.RUNNING }
             .map {
                 ActiveServerNotificationSummary(
                     serverId = it.serverId,
                     boundAddress = it.boundAddress.orEmpty(),
+                    protocol = allById[it.serverId]?.protocol ?: ServerProtocol.WEBDAV,
                 )
             }
         onActiveServersChanged(active)
@@ -363,4 +365,5 @@ class LocalServerManager(
 data class ActiveServerNotificationSummary(
     val serverId: Long,
     val boundAddress: String,
+    val protocol: ServerProtocol = ServerProtocol.WEBDAV,
 )

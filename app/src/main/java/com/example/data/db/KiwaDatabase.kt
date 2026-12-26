@@ -202,6 +202,10 @@ data class LocalServerEntity(
     @ColumnInfo(typeAffinity = ColumnInfo.BLOB)
     val authPasswordEnc: ByteArray? = null,
     val vfsCachePreset: String,
+    val dlnaUuid: String = "",
+    val dlnaFriendlyName: String = "",
+    val dlnaInterfaceName: String = "",
+    val dlnaAnnounceIntervalSec: Int = 300,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
@@ -221,6 +225,10 @@ data class LocalServerEntity(
             authUsername == other.authUsername &&
             (authPasswordEnc?.contentEquals(other.authPasswordEnc) ?: (other.authPasswordEnc == null)) &&
             vfsCachePreset == other.vfsCachePreset &&
+            dlnaUuid == other.dlnaUuid &&
+            dlnaFriendlyName == other.dlnaFriendlyName &&
+            dlnaInterfaceName == other.dlnaInterfaceName &&
+            dlnaAnnounceIntervalSec == other.dlnaAnnounceIntervalSec &&
             createdAt == other.createdAt &&
             updatedAt == other.updatedAt
     }
@@ -239,6 +247,10 @@ data class LocalServerEntity(
         result = 31 * result + authUsername.hashCode()
         result = 31 * result + (authPasswordEnc?.contentHashCode() ?: 0)
         result = 31 * result + vfsCachePreset.hashCode()
+        result = 31 * result + dlnaUuid.hashCode()
+        result = 31 * result + dlnaFriendlyName.hashCode()
+        result = 31 * result + dlnaInterfaceName.hashCode()
+        result = 31 * result + dlnaAnnounceIntervalSec
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
         return result
@@ -328,7 +340,7 @@ interface LocalServerDao {
         LocalServerEntity::class,
         ServerSourceEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class KiwaDatabase : RoomDatabase() {
@@ -378,6 +390,15 @@ abstract class KiwaDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_server_sources_serverId` ON `server_sources` (`serverId`)",
                 )
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `local_servers` ADD COLUMN `dlnaUuid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `local_servers` ADD COLUMN `dlnaFriendlyName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `local_servers` ADD COLUMN `dlnaInterfaceName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `local_servers` ADD COLUMN `dlnaAnnounceIntervalSec` INTEGER NOT NULL DEFAULT 300")
             }
         }
     }

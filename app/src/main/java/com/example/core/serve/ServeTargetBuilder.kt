@@ -82,6 +82,37 @@ object ServeTargetBuilder {
         require(config.protocol.implementedInKiwaSync) {
             "El protocolo ${config.protocol.displayName} aún no está habilitado en esta versión de KiwaSync."
         }
+
+        if (config.protocol == ServerProtocol.DLNA) {
+            // Match exact flags defined in official rclone v1.76.1 cmd/serve/dlna/dlna.go.
+            // Do NOT send HTTP/WebDAV-only flags (read_only, no_seek, user, pass, realm,
+            // server_read_timeout, max_header_bytes) because rc.CheckParamsUsed rejects unused keys!
+            val intervalSec = config.dlnaAnnounceIntervalSec.coerceIn(30, 3600)
+            val json = JSONObject()
+                .put("type", ServerProtocol.DLNA.rcloneType)
+                .put("fs", fsTarget)
+                .put("addr", formatListenAddr(config.listenAddress, config.port))
+                .put("name", config.effectiveDlnaFriendlyName)
+                .put("announce_interval", "${intervalSec}s")
+                .put("log_trace", false)
+                .put("vfs_cache_mode", config.vfsCachePreset.rcloneCacheMode)
+                .put("vfs_read_chunk_size", "16M")
+                .put("vfs_read_chunk_size_limit", "128M")
+                .put("dir_cache_time", "5m")
+
+            val ifaceName = config.dlnaInterfaceName.trim()
+            if (ifaceName.isNotEmpty()) {
+                json.put("interface", org.json.JSONArray().put(ifaceName))
+            }
+
+            val maxSize = config.vfsCachePreset.cacheMaxSize
+            if (config.vfsCachePreset != VfsCachePreset.STREAM_OFF && maxSize != null) {
+                json.put("vfs_cache_max_size", maxSize)
+                json.put("vfs_cache_max_age", "30m")
+            }
+            return@mapCatching json
+        }
+
         val readOnly = config.effectiveReadOnly
         // Official rclone WebDAV needs at least "writes" cache mode for reliable writes on cloud backends.
         val effectiveCacheMode = if (!readOnly && config.vfsCachePreset == VfsCachePreset.STREAM_OFF) {

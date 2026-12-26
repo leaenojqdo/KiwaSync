@@ -5,11 +5,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.KiwaSyncContainer
+import com.example.core.dlna.DlnaProbeReport
+import com.example.core.dlna.ObservedDlnaClient
 import com.example.core.security.LogSanitizer
 import com.example.core.serve.LocalServerConfig
 import com.example.core.serve.LocalServerRuntimeInfo
 import com.example.core.serve.LocalServerState
 import com.example.core.serve.NetworkAddressProvider
+import com.example.core.serve.NetworkInterfaceInfo
 import com.example.core.serve.ServeTargetMode
 import com.example.core.serve.ServerProtocol
 import com.example.core.serve.ServerSource
@@ -17,6 +20,8 @@ import com.example.core.serve.ServerValidator
 import com.example.core.serve.VfsCachePreset
 import com.example.engine.EngineStatus
 import com.example.engine.RemoteEntry
+import com.example.service.LocalServerService
+import com.example.service.MulticastLockState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +63,10 @@ data class ServerEditorState(
     val hasStoredPassword: Boolean = false,
     val clearStoredPassword: Boolean = false,
     val vfsCachePreset: VfsCachePreset = VfsCachePreset.STREAM_OFF,
+    val dlnaUuid: String = "",
+    val dlnaFriendlyName: String = "",
+    val dlnaInterfaceName: String = "",
+    val dlnaAnnounceIntervalText: String = LocalServerConfig.DEFAULT_DLNA_ANNOUNCE_INTERVAL_SEC.toString(),
     val validationErrors: List<String> = emptyList(),
     val validationWarnings: List<String> = emptyList(),
     val isSaving: Boolean = false,
@@ -72,11 +81,15 @@ data class ServerEditorState(
         sources = sources,
         listenAddress = listenAddress,
         port = portText.toIntOrNull() ?: -1,
-        readOnly = readOnly,
-        authEnabled = authEnabled,
-        authUsername = authUsername,
+        readOnly = if (!protocol.supportsWrite) true else readOnly,
+        authEnabled = if (!protocol.supportsBasicAuth) false else authEnabled,
+        authUsername = if (protocol.supportsBasicAuth) authUsername else "",
         hasStoredPassword = hasStoredPassword && !clearStoredPassword,
         vfsCachePreset = vfsCachePreset,
+        dlnaUuid = dlnaUuid,
+        dlnaFriendlyName = dlnaFriendlyName,
+        dlnaInterfaceName = dlnaInterfaceName,
+        dlnaAnnounceIntervalSec = dlnaAnnounceIntervalText.toIntOrNull() ?: -1,
     )
 }
 
@@ -89,6 +102,11 @@ data class ServersUiState(
     val runtimeStates: Map<Long, LocalServerRuntimeInfo> = emptyMap(),
     val remotes: List<RemoteOptionItem> = emptyList(),
     val lanAddresses: List<String> = emptyList(),
+    val lanInterfaces: List<NetworkInterfaceInfo> = emptyList(),
+    val multicastLockState: MulticastLockState = MulticastLockState(),
+    val dlnaClients: List<ObservedDlnaClient> = emptyList(),
+    val dlnaProbeReports: Map<Long, DlnaProbeReport> = emptyMap(),
+    val probingServerIds: Set<Long> = emptySet(),
     val isRefreshing: Boolean = false,
     val message: String? = null,
     val error: String? = null,
@@ -97,6 +115,11 @@ data class ServersUiState(
 ) {
     val activeCount: Int
         get() = runtimeStates.values.count { it.state == LocalServerState.RUNNING }
+
+    val activeDlnaCount: Int
+        get() = servers.count { srv ->
+            srv.protocol == ServerProtocol.DLNA && runtimeStates[srv.id]?.state == LocalServerState.RUNNING
+        }
 }
 
 class ServersViewModel(
@@ -133,6 +156,16 @@ class ServersViewModel(
             }
         }
         viewModelScope.launch {
+            LocalServerService.multicastLockState.collect { mcState ->
+                _uiState.update { it.copy(multicastLockState = mcState) }
+            }
+        }
+        viewModelScope.launch {
+            container.dlnaClientTracker.clients.collect { clients ->
+                _uiState.update { it.copy(dlnaClients = clients) }
+            }
+        }
+        viewModelScope.launch {
             var lastRev = container.configRevision.value
             container.configRevision.collect { rev ->
                 if (rev != lastRev) {
@@ -146,7 +179,9 @@ class ServersViewModel(
 
     fun refreshAll() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true, lanAddresses = NetworkAddressProvider.getLocalIpv4Addresses()) }
+            val interfaces = NetworkAddressProvider.getLocalInterfaces()
+            val addresses = interfaces.map { it.ipv4Address }.distinct()
+            _uiState.update { it.copy(isRefreshing = true, lanInterfaces = interfaces, lanAddresses = addresses) }
             val eng = container.ensureEngineReady()
             container.localServerManager.refreshCapabilities()
             container.localServerManager.reconcileWithEngine()
@@ -164,37 +199,50 @@ class ServersViewModel(
                 emptyList()
             }
 
+            val updatedInterfaces = NetworkAddressProvider.getLocalInterfaces()
             _uiState.update {
                 it.copy(
                     engineStatus = eng,
                     remotes = remotes,
                     isRefreshing = false,
-                    lanAddresses = NetworkAddressProvider.getLocalIpv4Addresses(),
+                    lanInterfaces = updatedInterfaces,
+                    lanAddresses = updatedInterfaces.map { iface -> iface.ipv4Address }.distinct(),
                 )
             }
         }
     }
 
-    fun openCreateEditor() {
+    fun openCreateEditor(defaultProtocol: ServerProtocol = ServerProtocol.WEBDAV) {
+        val interfaces = NetworkAddressProvider.getLocalInterfaces()
+        val addresses = interfaces.map { it.ipv4Address }.distinct()
         val existingPorts = _uiState.value.servers.map { it.port }.toSet()
-        val defaultPort = generateSequence(ServerProtocol.WEBDAV.defaultPort) { it + 1 }
+        val defaultPort = generateSequence(defaultProtocol.defaultPort) { it + 1 }
             .firstOrNull { it !in existingPorts && it <= ServerValidator.MAX_PORT }
-            ?: ServerProtocol.WEBDAV.defaultPort
+            ?: defaultProtocol.defaultPort
         val firstRemote = _uiState.value.remotes.firstOrNull()?.name.orEmpty()
+        val firstLan = interfaces.firstOrNull { it.isPrivateLan } ?: interfaces.firstOrNull()
+        val initialListen = if (defaultProtocol == ServerProtocol.DLNA) {
+            firstLan?.ipv4Address ?: LocalServerConfig.ALL_IPV4_ADDRESS
+        } else {
+            LocalServerConfig.DEFAULT_LISTEN_ADDRESS
+        }
         val initial = ServerEditorState(
             isEditing = false,
-            protocol = ServerProtocol.WEBDAV,
+            protocol = defaultProtocol,
             targetMode = ServeTargetMode.SINGLE_REMOTE,
             remoteName = firstRemote,
-            listenAddress = LocalServerConfig.DEFAULT_LISTEN_ADDRESS,
+            listenAddress = initialListen,
             portText = defaultPort.toString(),
             readOnly = true,
             authEnabled = false,
             vfsCachePreset = VfsCachePreset.STREAM_OFF,
+            dlnaInterfaceName = if (defaultProtocol == ServerProtocol.DLNA) firstLan?.name.orEmpty() else "",
+            dlnaAnnounceIntervalText = LocalServerConfig.DEFAULT_DLNA_ANNOUNCE_INTERVAL_SEC.toString(),
         )
         _uiState.update {
             it.copy(
-                lanAddresses = NetworkAddressProvider.getLocalIpv4Addresses(),
+                lanInterfaces = interfaces,
+                lanAddresses = addresses,
                 editor = withLiveValidation(initial),
                 error = null,
                 message = null,
@@ -203,6 +251,7 @@ class ServersViewModel(
     }
 
     fun openEditEditor(config: LocalServerConfig) {
+        val interfaces = NetworkAddressProvider.getLocalInterfaces()
         val initial = ServerEditorState(
             isEditing = true,
             serverId = config.id,
@@ -215,14 +264,19 @@ class ServersViewModel(
             listenAddress = config.listenAddress,
             portText = config.port.toString(),
             readOnly = config.effectiveReadOnly,
-            authEnabled = config.authEnabled,
+            authEnabled = config.authEnabled && config.protocol.supportsBasicAuth,
             authUsername = config.authUsername,
             hasStoredPassword = config.hasStoredPassword,
             vfsCachePreset = config.vfsCachePreset,
+            dlnaUuid = config.dlnaUuid,
+            dlnaFriendlyName = config.dlnaFriendlyName,
+            dlnaInterfaceName = config.dlnaInterfaceName,
+            dlnaAnnounceIntervalText = config.dlnaAnnounceIntervalSec.toString(),
         )
         _uiState.update {
             it.copy(
-                lanAddresses = NetworkAddressProvider.getLocalIpv4Addresses(),
+                lanInterfaces = interfaces,
+                lanAddresses = interfaces.map { iface -> iface.ipv4Address }.distinct(),
                 editor = withLiveValidation(initial),
                 error = null,
                 message = null,
@@ -347,7 +401,7 @@ class ServersViewModel(
             return
         }
 
-        val passChars = if (validated.authEnabled && validated.passwordInput.isNotEmpty()) {
+        val passChars = if (validated.protocol.supportsBasicAuth && validated.authEnabled && validated.passwordInput.isNotEmpty()) {
             validated.passwordInput.toCharArray()
         } else {
             null
@@ -359,7 +413,7 @@ class ServersViewModel(
             val saveRes = container.localServerRepository.saveServer(
                 config = candidate,
                 newPassword = passChars,
-                clearPassword = validated.clearStoredPassword || !validated.authEnabled,
+                clearPassword = validated.clearStoredPassword || !candidate.authEnabled,
             )
             saveRes.fold(
                 onSuccess = { savedId ->
@@ -408,7 +462,14 @@ class ServersViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(message = null, error = null) }
             container.localServerManager.stopServer(serverId).fold(
-                onSuccess = { _uiState.update { it.copy(message = "Servidor detenido.") } },
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            message = "Servidor detenido.",
+                            dlnaProbeReports = it.dlnaProbeReports - serverId,
+                        )
+                    }
+                },
                 onFailure = { err -> _uiState.update { it.copy(error = LogSanitizer.sanitize(err.message ?: "Aviso al detener servidor.")) } },
             )
         }
@@ -418,7 +479,14 @@ class ServersViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(message = null, error = null) }
             container.localServerManager.stopAllServers().fold(
-                onSuccess = { _uiState.update { it.copy(message = "Todos los servidores locales se han detenido.") } },
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            message = "Todos los servidores locales se han detenido.",
+                            dlnaProbeReports = emptyMap(),
+                        )
+                    }
+                },
                 onFailure = { err -> _uiState.update { it.copy(error = LogSanitizer.sanitize(err.message ?: "Aviso al detener servidores.")) } },
             )
         }
@@ -427,7 +495,28 @@ class ServersViewModel(
     fun deleteServer(serverId: Long) {
         viewModelScope.launch {
             container.localServerManager.deleteServer(serverId)
-            _uiState.update { it.copy(message = "Servidor eliminado.") }
+            _uiState.update {
+                it.copy(
+                    message = "Servidor eliminado.",
+                    dlnaProbeReports = it.dlnaProbeReports - serverId,
+                )
+            }
+        }
+    }
+
+    fun probeDlnaServer(server: LocalServerConfig) {
+        val runtime = _uiState.value.runtimeStates[server.id] ?: return
+        val baseUrl = runtime.accessUrls.firstOrNull()
+            ?: "http://${server.listenAddress.ifBlank { "127.0.0.1" }}:${server.port}/"
+        viewModelScope.launch {
+            _uiState.update { it.copy(probingServerIds = it.probingServerIds + server.id) }
+            val report = container.dlnaDiagnosticProbe.probeServer(baseUrl)
+            _uiState.update {
+                it.copy(
+                    probingServerIds = it.probingServerIds - server.id,
+                    dlnaProbeReports = it.dlnaProbeReports + (server.id to report),
+                )
+            }
         }
     }
 
@@ -437,7 +526,7 @@ class ServersViewModel(
 
     private fun withLiveValidation(editor: ServerEditorState): ServerEditorState {
         val candidate = editor.toCandidateConfig()
-        val pendingPass = if (editor.authEnabled && editor.passwordInput.isNotEmpty()) {
+        val pendingPass = if (editor.protocol.supportsBasicAuth && editor.authEnabled && editor.passwordInput.isNotEmpty()) {
             editor.passwordInput.toCharArray()
         } else {
             null

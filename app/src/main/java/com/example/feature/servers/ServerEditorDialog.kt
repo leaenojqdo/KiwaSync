@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,7 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.core.dlna.DlnaDeviceXml
 import com.example.core.serve.LocalServerConfig
+import com.example.core.serve.NetworkInterfaceInfo
 import com.example.core.serve.ServeTargetMode
 import com.example.core.serve.ServerProtocol
 import com.example.core.serve.ServerValidator
@@ -60,6 +61,7 @@ internal fun ServerEditorDialog(
     editor: ServerEditorState,
     remotes: List<RemoteOptionItem>,
     lanAddresses: List<String>,
+    lanInterfaces: List<NetworkInterfaceInfo>,
     engineReady: Boolean,
     onUpdate: ((ServerEditorState) -> ServerEditorState) -> Unit,
     onAddSource: () -> Unit,
@@ -91,7 +93,7 @@ internal fun ServerEditorDialog(
                     value = editor.name,
                     onValueChange = { v -> onUpdate { it.copy(name = v) } },
                     label = { Text("Nombre del servidor") },
-                    placeholder = { Text("Ej. Cine Kodi, Documentos") },
+                    placeholder = { Text("Ej. Cine Kodi, TV Salón") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("server_name_input"),
                 )
@@ -101,27 +103,93 @@ internal fun ServerEditorDialog(
                     options = ServerProtocol.activeProtocols.map { proto ->
                         SegmentedOption(
                             value = proto,
-                            label = proto.displayName,
+                            label = if (proto == ServerProtocol.DLNA) "DLNA" else proto.displayName,
                             testTag = "server_proto_${proto.rcloneType}",
                         )
                     },
                     selected = editor.protocol,
                     onSelect = { proto ->
                         onUpdate { ed ->
-                            val newPort = if (!ed.isEditing && (ed.portText == ed.protocol.defaultPort.toString())) {
+                            val newPort = if (!ed.isEditing && ed.portText == ed.protocol.defaultPort.toString()) {
                                 proto.defaultPort.toString()
                             } else {
                                 ed.portText
                             }
+                            val firstLan = lanInterfaces.firstOrNull { it.isPrivateLan } ?: lanInterfaces.firstOrNull()
+                            val newListen = if (proto == ServerProtocol.DLNA && !ed.isEditing && ed.listenAddress == LocalServerConfig.DEFAULT_LISTEN_ADDRESS) {
+                                firstLan?.ipv4Address ?: LocalServerConfig.ALL_IPV4_ADDRESS
+                            } else {
+                                ed.listenAddress
+                            }
+                            val newIface = if (proto == ServerProtocol.DLNA && ed.dlnaInterfaceName.isBlank()) {
+                                firstLan?.name.orEmpty()
+                            } else {
+                                ed.dlnaInterfaceName
+                            }
                             ed.copy(
                                 protocol = proto,
                                 portText = newPort,
+                                listenAddress = newListen,
+                                dlnaInterfaceName = newIface,
                                 readOnly = if (!proto.supportsWrite) true else ed.readOnly,
+                                authEnabled = if (!proto.supportsBasicAuth) false else ed.authEnabled,
                             )
                         }
                     },
                 )
                 Text(editor.protocol.shortDescription, style = MaterialTheme.typography.bodySmall, color = p.textSecondary)
+
+                // DLNA-specific configuration
+                if (editor.protocol == ServerProtocol.DLNA) {
+                    Text("Configuración DLNA / UPnP AV", style = MaterialTheme.typography.labelLarge, color = p.textPrimary)
+                    OutlinedTextField(
+                        value = editor.dlnaFriendlyName,
+                        onValueChange = { v -> onUpdate { it.copy(dlnaFriendlyName = v) } },
+                        label = { Text("Nombre visible en TV / Kodi") },
+                        placeholder = { Text(editor.name.ifBlank { "KiwaSync Media" }) },
+                        supportingText = { Text("Si creas varios servidores DLNA, usa nombres distintos.") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("server_dlna_friendly_name_input"),
+                    )
+                    DlnaInterfaceSelectorField(
+                        selectedInterface = editor.dlnaInterfaceName,
+                        interfaces = lanInterfaces,
+                        onSelect = { iface ->
+                            onUpdate { ed ->
+                                ed.copy(
+                                    dlnaInterfaceName = iface?.name.orEmpty(),
+                                    listenAddress = iface?.ipv4Address ?: ed.listenAddress,
+                                )
+                            }
+                        },
+                    )
+                    OutlinedTextField(
+                        value = editor.dlnaAnnounceIntervalText,
+                        onValueChange = { v -> onUpdate { it.copy(dlnaAnnounceIntervalText = v.filter { ch -> ch.isDigit() }.take(4)) } },
+                        label = { Text("Intervalo anuncio SSDP (30–3600 s)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("server_dlna_interval_input"),
+                    )
+                    KiwaRecessedWell(modifier = Modifier.fillMaxWidth()) {
+                        val effectiveName = editor.dlnaFriendlyName.trim().ifBlank { editor.name.trim().ifBlank { "KiwaSync Media" } }
+                        Text(
+                            text = if (editor.dlnaUuid.isNotBlank()) {
+                                "UUID KiwaSync: ${editor.dlnaUuid}"
+                            } else {
+                                "UUID estable: se asignará al guardar y no cambiará al renombrar."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.textSecondary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "UUID rclone (MD5 del nombre): ${DlnaDeviceXml.computeRcloneMd5Uuid(effectiveName)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.textMuted,
+                        )
+                    }
+                }
 
                 // Content selection mode
                 Text("Contenido compartido", style = MaterialTheme.typography.labelLarge, color = p.textPrimary)
@@ -242,7 +310,15 @@ internal fun ServerEditorDialog(
                     value = editor.listenAddress,
                     onValueChange = { v -> onUpdate { it.copy(listenAddress = v.trim()) } },
                     label = { Text("Dirección de escucha") },
-                    supportingText = { Text("Predeterminado: 127.0.0.1 (solo este dispositivo).") },
+                    supportingText = {
+                        Text(
+                            if (editor.protocol == ServerProtocol.DLNA) {
+                                "Usa tu IP Wi-Fi/LAN para que televisores y Kodi encuentren el servidor."
+                            } else {
+                                "Predeterminado: 127.0.0.1 (solo este dispositivo)."
+                            },
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("server_listen_addr_input"),
                 )
@@ -255,7 +331,7 @@ internal fun ServerEditorDialog(
                     modifier = Modifier.fillMaxWidth().testTag("server_port_input"),
                 )
 
-                // Read-only toggle (default ON)
+                // Read-only toggle (default ON; forced ON for HTTP/DLNA)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -264,10 +340,10 @@ internal fun ServerEditorDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Solo lectura (recomendado)", style = MaterialTheme.typography.bodyMedium, color = p.textPrimary)
                         Text(
-                            text = if (editor.protocol.supportsWrite) {
-                                "Evita borrados o cambios accidentales desde Kodi o exploradores."
-                            } else {
-                                "El protocolo HTTP siempre es de solo lectura."
+                            text = when (editor.protocol) {
+                                ServerProtocol.WEBDAV -> "Evita borrados o cambios accidentales desde Kodi o exploradores."
+                                ServerProtocol.DLNA -> "DLNA es siempre de solo lectura y sin transcodificación."
+                                else -> "El protocolo ${editor.protocol.displayName} siempre es de solo lectura."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = p.textSecondary,
@@ -281,7 +357,7 @@ internal fun ServerEditorDialog(
                     )
                 }
 
-                // Optional HTTP Basic Auth
+                // Optional HTTP Basic Auth (not supported by DLNA/UPnP)
                 if (editor.protocol.supportsBasicAuth) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -376,6 +452,64 @@ internal fun ServerEditorDialog(
             TextButton(onClick = onDismiss) { Text("Cancelar") }
         },
     )
+}
+
+@Composable
+private fun DlnaInterfaceSelectorField(
+    selectedInterface: String,
+    interfaces: List<NetworkInterfaceInfo>,
+    onSelect: (NetworkInterfaceInfo?) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val p = KiwaTheme.palette
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = selectedInterface.ifBlank { "Automática (interfaces activas)" },
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Interfaz SSDP multicast") },
+            trailingIcon = {
+                IconButton(onClick = { expanded = true }) {
+                    Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Elegir interfaz de red")
+                }
+            },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true },
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Automática (interfaces con multicast)") },
+                onClick = {
+                    onSelect(null)
+                    expanded = false
+                },
+            )
+            interfaces.forEach { iface ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("${iface.name} (${iface.ipv4Address})", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = buildString {
+                                    append(if (iface.supportsMulticast) "Multicast OK" else "Sin flag multicast")
+                                    append(if (iface.isPrivateLan) " · LAN privada" else " · No privada")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.textSecondary,
+                            )
+                        }
+                    },
+                    onClick = {
+                        onSelect(iface)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
