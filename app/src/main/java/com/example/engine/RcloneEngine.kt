@@ -6,8 +6,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -77,7 +78,9 @@ class LibrcloneEngine(
     private val logCallback: ((level: String, message: String) -> Unit)? = null,
 ) : RcloneEngine {
 
-    private val mutex = Mutex()
+    // Lifecycle operations take the write lock; independent RC calls take the read lock.
+    // OAuth config/update waits for the browser callback while oauthstatus/oauthstop must run concurrently.
+    private val lifecycleLock = ReentrantReadWriteLock()
     private val _status = MutableStateFlow<EngineStatus>(EngineStatus.Uninitialized)
     override val status: StateFlow<EngineStatus> = _status.asStateFlow()
 
@@ -94,7 +97,7 @@ class LibrcloneEngine(
     private var clearConfigPasswordMethod: Method? = null
 
     override suspend fun probeAvailability(): EngineStatus = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        lifecycleLock.write {
             resolveBridgeLocked()
             _status.value
         }
@@ -102,7 +105,7 @@ class LibrcloneEngine(
 
     override suspend fun initializeOnce(config: EngineInitConfig): EngineStatus =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
+            lifecycleLock.write {
                 if (initializedOnce && _status.value is EngineStatus.Ready) {
                     config.clearPassphrase()
                     return@withLock _status.value
@@ -191,7 +194,7 @@ class LibrcloneEngine(
 
     override suspend fun reloadConfig(config: EngineInitConfig): EngineStatus =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
+            lifecycleLock.write {
                 if (!resolveBridgeLocked()) {
                     config.clearPassphrase()
                     return@withLock _status.value
@@ -272,7 +275,7 @@ class LibrcloneEngine(
 
     override suspend fun callRpc(method: String, inputJson: String): Result<RcCallResult> =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
+            lifecycleLock.read {
                 if (_status.value !is EngineStatus.Ready) {
                     return@withLock Result.failure(
                         IllegalStateException("Motor rclone no inicializado (${_status.value})"),
@@ -289,7 +292,7 @@ class LibrcloneEngine(
 
     override suspend fun shutdown() {
         withContext(Dispatchers.IO) {
-            mutex.withLock {
+            lifecycleLock.write {
                 runCatching { clearConfigPasswordMethod?.invoke(null) }
                 runCatching { finalizeMethod?.invoke(null) }
                 initializedOnce = false
