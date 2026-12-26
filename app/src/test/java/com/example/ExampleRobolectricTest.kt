@@ -44,6 +44,15 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Remotos en la nube").assertIsDisplayed()
 
+        // Navigate to Local Servers (Red) tab
+        composeRule.onNodeWithTag("nav_tab_servers").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Compartir en red").assertIsDisplayed()
+        composeRule.onNodeWithTag("servers_create_button").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Protocolos preparados en arquitectura"))
+        composeRule.onNodeWithText("FTP").assertExists()
+        composeRule.onNodeWithText("DLNA / UPnP").assertExists()
+
         // Navigate to Transfers tab
         composeRule.onNodeWithTag("nav_tab_transfers").performClick()
         composeRule.waitForIdle()

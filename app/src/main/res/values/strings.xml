@@ -3,6 +3,9 @@
     <string name="app_tagline">Sincronización en la nube impulsada por rclone</string>
     <string name="nav_status">Estado</string>
     <string name="nav_remotes">Remotos</string>
+    <string name="nav_servers">Red</string>
     <string name="nav_transfers">Transferencias</string>
     <string name="nav_settings">Ajustes</string>
+    <string name="local_servers_channel_name">Servidores locales</string>
+    <string name="local_servers_channel_desc">Mantiene activos los servidores WebDAV y HTTP de rclone en segundo plano.</string>
 </resources>

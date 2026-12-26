@@ -7,12 +7,12 @@ package com.example.core.security
 object LogSanitizer {
 
     private val jsonSecretRegex = Regex(
-        pattern = """("(?:token|access_token|refresh_token|id_token|password|password2|pass|passphrase|secret|client_secret|secret_access_key|configPassword|config_pass|sas_url|private_key|key_pem|auth|authorization|rclone_config_pass)"\s*:\s*)(\{[^}]*\}|"[^"]*")""",
+        pattern = """("(?:token|access_token|refresh_token|id_token|password|password2|pass|basicpass|basic_pass|htpasswd|passphrase|secret|client_secret|secret_access_key|configPassword|config_pass|sas_url|private_key|key_pem|auth|authorization|rclone_config_pass)"\s*:\s*)(\{[^}]*\}|"[^"]*")""",
         option = RegexOption.IGNORE_CASE,
     )
 
     private val iniSecretRegex = Regex(
-        pattern = """(?im)^(\s*(?:token|pass|password|password2|passphrase|secret|client_secret|secret_access_key|sas_url|access_token|refresh_token|private_key|RCLONE_CONFIG_PASS)\s*=\s*)(.+)$""",
+        pattern = """(?im)^(\s*(?:token|pass|basic_pass|htpasswd|password|password2|passphrase|secret|client_secret|secret_access_key|sas_url|access_token|refresh_token|private_key|RCLONE_CONFIG_PASS)\s*=\s*)(.+)$""",
     )
 
     private val authHeaderRegex = Regex(

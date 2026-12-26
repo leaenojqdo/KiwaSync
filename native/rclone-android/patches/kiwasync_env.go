@@ -4,6 +4,9 @@
 //    so KiwaSync confines rclone strictly to app-private directories and encrypted config state.
 // 2. Official RCLONE_ENCRYPT_V0: config decrypt/encrypt helpers reusing rclone's exact
 //    key derivation and NaCl secretbox format (100% compatible with desktop rclone).
+// 3. Official rclone serve RC registrations (http, webdav) so KiwaSync shares remotes
+//    via serve/start, serve/stop, serve/stopall, serve/list and serve/types without
+//    reimplementing protocols. FTP and DLNA can be added here later via the same RC API.
 
 package gomobile
 
@@ -20,6 +23,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	_ "github.com/rclone/rclone/cmd/serve/http"
+	_ "github.com/rclone/rclone/cmd/serve/webdav"
 	"github.com/unknwon/goconfig"
 	"golang.org/x/crypto/nacl/secretbox"
 	"golang.org/x/text/unicode/norm"

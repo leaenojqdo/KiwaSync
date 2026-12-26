@@ -380,7 +380,7 @@ fun KiwaBottomNavBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -416,7 +416,7 @@ fun KiwaBottomNavBar(
                             role = Role.Tab,
                             onClick = { onNavigate(dest.route) },
                         )
-                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                        .padding(vertical = 6.dp, horizontal = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -429,7 +429,7 @@ fun KiwaBottomNavBar(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = dest.label,
-                        style = MaterialTheme.typography.bodySmall.copy(
+                        style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
                         color = if (selected) p.primary else p.textSecondary,

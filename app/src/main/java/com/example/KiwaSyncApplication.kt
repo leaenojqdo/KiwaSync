@@ -32,7 +32,10 @@ class KiwaSyncContainer(private val application: Application) {
         application,
         KiwaDatabase::class.java,
         "kiwasync.db",
-    ).fallbackToDestructiveMigration(false).build()
+    )
+        .addMigrations(KiwaDatabase.MIGRATION_1_2)
+        .fallbackToDestructiveMigration(false)
+        .build()
 
     val preferencesRepository = AppPreferencesRepository(application)
     val configVault = ConfigVault(application)
@@ -59,6 +62,38 @@ class KiwaSyncContainer(private val application: Application) {
     }
 
     val rcClient = RcloneRcClient(rcloneEngine)
+
+    private val serverCredentialStore = com.example.core.serve.ServerCredentialStore(
+        com.example.core.security.AndroidKeystoreVaultCipher(
+            keyAlias = "kiwasync_local_servers_key_v1",
+        ),
+    )
+
+    val localServerRepository = com.example.core.serve.LocalServerRepository(
+        dao = database.localServerDao(),
+        credentialStore = serverCredentialStore,
+    )
+
+    val rcloneServeEngine: com.example.core.serve.RcloneServeEngine =
+        com.example.core.serve.LibrcloneServeEngine(rcloneEngine)
+
+    val localServerManager = com.example.core.serve.LocalServerManager(
+        repository = localServerRepository,
+        serveEngine = rcloneServeEngine,
+        ensureEngineReady = ::ensureEngineReady,
+        listConfiguredRemotes = { rcClient.listRemotes().map { it.toSet() } },
+        logger = { level, message ->
+            appScope.launch { appendLog(level, "Servers", message) }
+        },
+        onActiveServersChanged = { activeList ->
+            val summary = activeList.joinToString(" · ") { it.boundAddress }.ifBlank { null }
+            com.example.service.LocalServerService.syncForegroundState(
+                context = application,
+                activeCount = activeList.size,
+                summaryText = summary,
+            )
+        },
+    )
 
     fun notifyConfigChanged() {
         _configRevision.value = _configRevision.value + 1
@@ -126,6 +161,7 @@ class KiwaSyncContainer(private val application: Application) {
             )
         }
         notifyConfigChanged()
+        localServerManager.reconcileAfterConfigChange()
         return status
     }
 }
