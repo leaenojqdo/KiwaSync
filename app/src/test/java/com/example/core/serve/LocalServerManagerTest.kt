@@ -56,6 +56,13 @@ class LocalServerManagerTest {
     private fun createManager(
         engineStatus: EngineStatus = EngineStatus.Ready("v1.76.1", hasEnvShim = true, configPath = "/tmp/rclone.conf"),
         socketBindable: (String, Int) -> Boolean = { _, _ -> true },
+        activeWifiInterface: NetworkInterfaceInfo? = NetworkInterfaceInfo(
+            name = "wlan0",
+            ipv4Address = "192.168.1.50",
+            supportsMulticast = true,
+            isPrivateLan = true,
+            isWifiLike = true,
+        ),
     ): LocalServerManager = LocalServerManager(
         repository = repository,
         serveEngine = fakeServeEngine,
@@ -65,6 +72,7 @@ class LocalServerManagerTest {
         socketBindableCheck = socketBindable,
         logger = { lvl, msg -> logs += lvl to msg },
         onActiveServersChanged = { activeNotifications += it },
+        activeWifiInterfaceProvider = { activeWifiInterface },
     )
 
     @Test
@@ -233,6 +241,8 @@ class LocalServerManagerTest {
         ).getOrThrow()
 
         assertTrue(manager.startServer(dlnaId).isSuccess)
+        assertEquals("192.168.1.50", fakeServeEngine.lastStartedConfig?.listenAddress)
+        assertEquals("wlan0", fakeServeEngine.lastStartedConfig?.dlnaInterfaceName)
         assertTrue(manager.startServer(webdavId).isSuccess)
         assertEquals(2, activeNotifications.last().size)
         assertEquals(1, activeNotifications.last().count { it.protocol == ServerProtocol.DLNA })
@@ -245,9 +255,32 @@ class LocalServerManagerTest {
         assertTrue(missingRes.exceptionOrNull()!!.message!!.contains("dlna"))
     }
 
+
+    @Test
+    fun manager_refusesDlnaWithoutActiveWifi_andNeverCallsRclone() = runTest {
+        val manager = createManager(activeWifiInterface = null)
+        val dlnaId = repository.saveServer(
+            LocalServerConfig(
+                name = "DLNA sin Wi-Fi",
+                protocol = ServerProtocol.DLNA,
+                targetMode = ServeTargetMode.SINGLE_REMOTE,
+                remoteName = "gdrive",
+                listenAddress = "0.0.0.0",
+                port = 7879,
+            ),
+        ).getOrThrow()
+
+        val result = manager.startServer(dlnaId)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("Wi-Fi activa"))
+        assertEquals(0, fakeServeEngine.startCalls)
+        assertEquals(LocalServerState.ERROR, manager.runtimeStates.value[dlnaId]?.state)
+    }
+
     private class FakeRcloneServeEngine : RcloneServeEngine {
         var supportedTypesResult: Result<Set<String>> = Result.success(setOf("http", "webdav", "dlna"))
         var startCalls = 0
+        var lastStartedConfig: LocalServerConfig? = null
         private val active = linkedMapOf<String, ActiveRcloneServeSummary>()
 
         override suspend fun listSupportedTypes(): Result<Set<String>> = supportedTypesResult
@@ -258,6 +291,7 @@ class LocalServerManagerTest {
         ): Result<StartedServeHandle> {
             return try {
                 val params = ServeTargetBuilder.buildServeStartParams(config, passwordChars).getOrThrow()
+                lastStartedConfig = config
                 startCalls++
                 val id = "${config.protocol.rcloneType}-$startCalls"
                 val addr = params.getString("addr")

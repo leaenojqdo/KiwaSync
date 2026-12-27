@@ -70,8 +70,7 @@ object NetworkAddressProvider {
                 if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
                 val supportsMulticast = runCatching { iface.supportsMulticast() }.getOrDefault(false)
                 val isWifiLike = iface.name.startsWith("wlan", ignoreCase = true) ||
-                    iface.name.startsWith("ap", ignoreCase = true) ||
-                    false
+                    iface.name.startsWith("ap", ignoreCase = true)
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
