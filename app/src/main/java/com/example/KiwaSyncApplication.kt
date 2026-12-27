@@ -95,6 +95,9 @@ class KiwaSyncContainer(private val application: Application) {
         logger = { level, message ->
             appScope.launch { appendLog(level, "Servers", message) }
         },
+        activeWifiInterfaceProvider = {
+            com.example.core.serve.NetworkAddressProvider.getActiveWifiInterface(application)
+        },
         onActiveServersChanged = { activeList ->
             val dlnaActiveCount = activeList.count { it.protocol == com.example.core.serve.ServerProtocol.DLNA }
             if (dlnaActiveCount == 0) {

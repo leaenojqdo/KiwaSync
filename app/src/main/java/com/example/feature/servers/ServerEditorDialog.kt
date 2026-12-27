@@ -465,10 +465,10 @@ private fun DlnaInterfaceSelectorField(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
-            value = selectedInterface.ifBlank { "Automática (interfaces activas)" },
+            value = selectedInterface.ifBlank { "Seleccionar Wi-Fi activa" },
             onValueChange = {},
             readOnly = true,
-            label = { Text("Interfaz SSDP multicast") },
+            label = { Text("Interfaz Wi-Fi para SSDP multicast") },
             trailingIcon = {
                 IconButton(onClick = { expanded = true }) {
                     Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Elegir interfaz de red")
@@ -480,14 +480,9 @@ private fun DlnaInterfaceSelectorField(
                 .clickable { expanded = true },
         )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text("Automática (interfaces con multicast)") },
-                onClick = {
-                    onSelect(null)
-                    expanded = false
-                },
-            )
-            interfaces.forEach { iface ->
+            interfaces.filter {
+                it.isWifiLike && it.isPrivateLan && it.supportsMulticast
+            }.forEach { iface ->
                 DropdownMenuItem(
                     text = {
                         Column {

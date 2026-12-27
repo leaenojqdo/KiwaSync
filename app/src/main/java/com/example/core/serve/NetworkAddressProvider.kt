@@ -1,5 +1,8 @@
 package com.example.core.serve
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.runtime.Immutable
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -21,6 +24,44 @@ data class NetworkInterfaceInfo(
  * without requiring location permissions.
  */
 object NetworkAddressProvider {
+
+    /**
+     * Returns only Android's active default Wi-Fi interface. No VPN, cellular,
+     * Ethernet, hotspot, or all-interface fallback is allowed for DLNA.
+     */
+    fun getActiveWifiInterface(context: Context): NetworkInterfaceInfo? = runCatching {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null
+        val network = connectivity.activeNetwork ?: return null
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
+        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+
+        val linkProperties = connectivity.getLinkProperties(network) ?: return null
+        val interfaceName = linkProperties.interfaceName?.takeIf { it.isNotBlank() } ?: return null
+        val networkInterface = java.net.NetworkInterface.getByName(interfaceName) ?: return null
+        if (!networkInterface.isUp || networkInterface.isLoopback || networkInterface.isVirtual) return null
+        val supportsMulticast = runCatching { networkInterface.supportsMulticast() }.getOrDefault(false)
+        if (!supportsMulticast) return null
+
+        val ipv4 = linkProperties.linkAddresses.asSequence()
+            .map { it.address }
+            .filterIsInstance<Inet4Address>()
+            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress && isPrivateIpv4(it.hostAddress ?: "") }
+            ?: return null
+
+        NetworkInterfaceInfo(
+            name = interfaceName,
+            ipv4Address = ipv4.hostAddress ?: return null,
+            supportsMulticast = true,
+            isPrivateLan = true,
+            isWifiLike = true,
+        )
+    }.getOrNull()
+
+    fun safeDlnaWifiCandidates(interfaces: List<NetworkInterfaceInfo>): List<NetworkInterfaceInfo> =
+        interfaces.filter { it.isWifiLike && it.isPrivateLan && it.supportsMulticast }
+            .distinctBy { it.name to it.ipv4Address }
+
     fun getLocalInterfaces(): List<NetworkInterfaceInfo> = runCatching {
         val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
         buildList {
@@ -30,7 +71,7 @@ object NetworkAddressProvider {
                 val supportsMulticast = runCatching { iface.supportsMulticast() }.getOrDefault(false)
                 val isWifiLike = iface.name.startsWith("wlan", ignoreCase = true) ||
                     iface.name.startsWith("ap", ignoreCase = true) ||
-                    iface.name.startsWith("eth", ignoreCase = true)
+                    false
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()

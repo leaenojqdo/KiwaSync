@@ -220,7 +220,7 @@ class ServersViewModel(
             .firstOrNull { it !in existingPorts && it <= ServerValidator.MAX_PORT }
             ?: defaultProtocol.defaultPort
         val firstRemote = _uiState.value.remotes.firstOrNull()?.name.orEmpty()
-        val firstLan = interfaces.firstOrNull { it.isPrivateLan } ?: interfaces.firstOrNull()
+        val firstLan = NetworkAddressProvider.safeDlnaWifiCandidates(interfaces).firstOrNull()
         val initialListen = if (defaultProtocol == ServerProtocol.DLNA) {
             firstLan?.ipv4Address ?: LocalServerConfig.ALL_IPV4_ADDRESS
         } else {

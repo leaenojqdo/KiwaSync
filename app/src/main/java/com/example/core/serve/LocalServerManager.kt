@@ -26,6 +26,7 @@ class LocalServerManager(
     private val socketBindableCheck: (String, Int) -> Boolean = ServerValidator::isSocketBindable,
     private val logger: (level: String, message: String) -> Unit = { _, _ -> },
     private val onActiveServersChanged: (List<ActiveServerNotificationSummary>) -> Unit = {},
+    private val activeWifiInterfaceProvider: () -> NetworkInterfaceInfo? = { null },
 ) {
     private val mutex = Mutex()
 
@@ -195,8 +196,21 @@ class LocalServerManager(
             return Result.failure(IllegalStateException("El servidor ya está iniciándose."))
         }
 
-        val config = repository.findServer(serverId)
+        var config = repository.findServer(serverId)
             ?: return Result.failure(IllegalStateException("No se encontró la configuración del servidor."))
+
+        // rclone starts SSDP on every eligible interface if "interface" is empty.
+        // Pin SSDP and HTTP to the current Wi-Fi IPv4; do not persist this snapshot.
+        if (config.protocol == ServerProtocol.DLNA) {
+            val wifi = activeWifiInterfaceProvider()
+                ?: return failStart(
+                    serverId,
+                    config.name,
+                    "DLNA requiere Wi-Fi activa con IPv4 privada y multicast. KiwaSync no modifica el estado del Wi-Fi.",
+                )
+            config = config.copy(listenAddress = wifi.ipv4Address, dlnaInterfaceName = wifi.name)
+            logger("INFO", "DLNA fijado a Wi-Fi ${wifi.name} (${wifi.ipv4Address}); SSDP no usará otras interfaces.")
+        }
 
         setRuntimeState(
             LocalServerRuntimeInfo(serverId = serverId, state = LocalServerState.STARTING),
