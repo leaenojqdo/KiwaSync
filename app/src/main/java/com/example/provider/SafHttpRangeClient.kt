@@ -1,0 +1,728 @@
+package com.example.provider
+
+import com.example.core.serve.LocalServerConfig
+import com.example.core.serve.ServerProtocol
+import com.example.core.storage.RemoteFileOpener
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.StringReader
+import java.net.URI
+import java.nio.charset.StandardCharsets
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.regex.Pattern
+import okhttp3.Call
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+
+data class SafServerEndpoint(
+    val baseHttpUrl: HttpUrl,
+    val protocol: ServerProtocol,
+    val authHeaderValue: String? = null,
+)
+
+data class SafRemoteEntry(
+    val name: String,
+    val relativePath: String,
+    val isDir: Boolean,
+    val sizeBytes: Long, // -1 if unknown
+    val lastModifiedMs: Long, // -1 if unknown
+    val mimeType: String,
+)
+
+data class ContentRangeHeader(
+    val start: Long,
+    val endInclusive: Long,
+    val totalLength: Long?, // null when server sends "*"
+)
+
+data class RangeProbeReport(
+    val acceptsRanges: Boolean,
+    val statusCode: Int,
+    val contentRange: ContentRangeHeader?,
+    val bytesReturned: Int,
+)
+
+open class SafProviderException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+class SafAuthException(message: String) : SafProviderException(message)
+
+class SafRangeNotSupportedException(message: String) : SafProviderException(message)
+
+/**
+ * Real HTTP & WebDAV client talking exclusively to KiwaSync's own running `rclone serve`
+ * instances over loopback (without opening new LAN access or downloading entire files).
+ *
+ * Strictly enforces:
+ * - No redirects (`followRedirects(false)`) so Basic Auth credentials never leak.
+ * - `Accept-Encoding: identity` on range requests so byte offsets match verbatim.
+ * - Rejection of `200 OK` responses when a partial `Range` was requested (never silently
+ *   downloads the whole file or serves bytes from offset 0!).
+ * - Strict `Content-Range` validation on `206 Partial Content`.
+ */
+class SafHttpRangeClient(
+    private val client: OkHttpClient = defaultOkHttpClient(),
+) {
+
+    fun listChildren(endpoint: SafServerEndpoint, relativePath: String): List<SafRemoteEntry> {
+        val normalized = SafDocumentId.normalizeAndValidatePath(relativePath)
+        return when (endpoint.protocol) {
+            ServerProtocol.WEBDAV -> listWebDavChildren(endpoint, normalized)
+            ServerProtocol.HTTP -> listHttpChildren(endpoint, normalized)
+            else -> throw SafProviderException("Protocolo no compatible con SAF: ${endpoint.protocol.displayName}")
+        }
+    }
+
+    fun stat(endpoint: SafServerEndpoint, relativePath: String, rootDisplayName: String): SafRemoteEntry {
+        val normalized = SafDocumentId.normalizeAndValidatePath(relativePath)
+        if (normalized.isEmpty()) {
+            return SafRemoteEntry(
+                name = rootDisplayName,
+                relativePath = "",
+                isDir = true,
+                sizeBytes = -1L,
+                lastModifiedMs = -1L,
+                mimeType = MIME_TYPE_DIR,
+            )
+        }
+        return when (endpoint.protocol) {
+            ServerProtocol.WEBDAV -> statWebDav(endpoint, normalized)
+            ServerProtocol.HTTP -> statHttp(endpoint, normalized)
+            else -> throw SafProviderException("Protocolo no compatible con SAF: ${endpoint.protocol.displayName}")
+        }
+    }
+
+    /**
+     * Reads up to [requestedSize] bytes starting at [offset] directly via HTTP `Range`.
+     * Returns `0` strictly for EOF (including 0-byte empty files).
+     * Never silently downloads the whole file when a server ignores `Range`.
+     */
+    fun readRange(
+        endpoint: SafServerEndpoint,
+        relativePath: String,
+        offset: Long,
+        requestedSize: Int,
+        destination: ByteArray,
+        expectedTotalSize: Long?,
+        onCallCreated: (Call) -> Unit = {},
+        onCallFinished: (Call) -> Unit = {},
+    ): Int {
+        require(offset >= 0L) { "offset negativo no permitido." }
+        require(requestedSize >= 0 && requestedSize <= destination.size) { "Tamaño de lectura no válido." }
+        if (requestedSize == 0) return 0
+        if (expectedTotalSize != null && expectedTotalSize >= 0L && offset >= expectedTotalSize) {
+            return 0
+        }
+
+        val normalized = SafDocumentId.normalizeAndValidatePath(relativePath)
+        val url = buildItemUrl(endpoint.baseHttpUrl, normalized, trailingSlash = false)
+        val endInclusive = if (expectedTotalSize != null && expectedTotalSize > 0L) {
+            minOf(offset + requestedSize.toLong() - 1L, expectedTotalSize - 1L)
+        } else {
+            offset + requestedSize.toLong() - 1L
+        }
+
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=$offset-$endInclusive")
+        endpoint.authHeaderValue?.let { reqBuilder.header("Authorization", it) }
+
+        val call = client.newCall(reqBuilder.build())
+        onCallCreated(call)
+        try {
+            call.execute().use { resp ->
+                return when (resp.code) {
+                    206 -> readPartialResponse(resp, offset, requestedSize, destination)
+                    416 -> handleRangeNotSatisfiable(resp, offset)
+                    200 -> {
+                        val contentLength = resp.header("Content-Length")?.toLongOrNull()
+                        if (offset == 0L && expectedTotalSize == 0L && (contentLength == null || contentLength == 0L)) {
+                            0
+                        } else {
+                            throw SafRangeNotSupportedException(
+                                "El servidor ${endpoint.protocol.displayName} ignoró la solicitud HTTP Range " +
+                                    "(respondió 200 OK en lugar de 206 Partial Content). No se descargó el archivo completo.",
+                            )
+                        }
+                    }
+                    401, 403 -> throw SafAuthException("Acceso denegado por el servidor (HTTP ${resp.code}). Verifica usuario y contraseña.")
+                    404 -> throw FileNotFoundException("El archivo '$normalized' no existe en el servidor.")
+                    else -> throw SafProviderException("Error HTTP ${resp.code} al leer '$normalized'.")
+                }
+            }
+        } finally {
+            onCallFinished(call)
+        }
+    }
+
+    /**
+     * Explicit probe verifying whether an endpoint honors HTTP `Range` + `Content-Range` with `206`.
+     */
+    fun probeRangeSupport(endpoint: SafServerEndpoint, relativePath: String): RangeProbeReport {
+        val normalized = SafDocumentId.normalizeAndValidatePath(relativePath)
+        val url = buildItemUrl(endpoint.baseHttpUrl, normalized, trailingSlash = false)
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=0-0")
+        endpoint.authHeaderValue?.let { reqBuilder.header("Authorization", it) }
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val rangeHeader = parseContentRange(resp.header("Content-Range"))
+            val acceptsHeader = resp.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
+            val bodyBytes = if (resp.code == 206) {
+                resp.body?.byteStream()?.use { stream ->
+                    val buf = ByteArray(1)
+                    stream.read(buf).coerceAtLeast(0)
+                } ?: 0
+            } else {
+                0
+            }
+            return RangeProbeReport(
+                acceptsRanges = resp.code == 206 && rangeHeader != null && (rangeHeader.start == 0L),
+                statusCode = resp.code,
+                contentRange = rangeHeader,
+                bytesReturned = bodyBytes.takeIf { it > 0 } ?: if (acceptsHeader && resp.code == 416) 0 else 0,
+            )
+        }
+    }
+
+    private fun readPartialResponse(
+        resp: Response,
+        requestedOffset: Long,
+        requestedSize: Int,
+        destination: ByteArray,
+    ): Int {
+        val cr = parseContentRange(resp.header("Content-Range"))
+            ?: throw SafRangeNotSupportedException("Respuesta 206 sin cabecera Content-Range válida.")
+        if (cr.start != requestedOffset || cr.endInclusive < cr.start) {
+            throw SafRangeNotSupportedException(
+                "Content-Range inesperado (${cr.start}-${cr.endInclusive}) para offset=$requestedOffset.",
+            )
+        }
+        val expectedBytes = (cr.endInclusive - cr.start + 1L).coerceAtMost(requestedSize.toLong()).toInt()
+        val body = resp.body ?: return 0
+        val stream = body.byteStream()
+        var totalRead = 0
+        while (totalRead < expectedBytes) {
+            val read = stream.read(destination, totalRead, expectedBytes - totalRead)
+            if (read <= 0) break
+            totalRead += read
+        }
+        return totalRead
+    }
+
+    private fun handleRangeNotSatisfiable(resp: Response, offset: Long): Int {
+        val cr = resp.header("Content-Range")?.trim().orEmpty()
+        val matcher = UNSATISFIABLE_RANGE_PATTERN.matcher(cr)
+        if (matcher.matches()) {
+            val total = matcher.group(1)?.toLongOrNull()
+            if (total != null && offset >= total) {
+                return 0 // Standard EOF (also handles 0-byte empty files)
+            }
+        }
+        throw SafProviderException("Rango HTTP no satisfiable (HTTP 416, Content-Range='$cr').")
+    }
+
+    // ---- WebDAV (RFC 4918 PROPFIND) ----
+
+    private fun listWebDavChildren(endpoint: SafServerEndpoint, normalizedDir: String): List<SafRemoteEntry> {
+        val url = buildItemUrl(endpoint.baseHttpUrl, normalizedDir, trailingSlash = true)
+        val xml = executePropfind(endpoint, url, depth = "1")
+        val parsed = parseWebDavMultiStatus(xml)
+        val dirKey = normalizedDir.trim('/')
+        return parsed.mapNotNull { entry ->
+            val rel = entry.relativePath.trim('/')
+            if (rel.isEmpty() || rel == dirKey) return@mapNotNull null
+            entry.copy(relativePath = rel)
+        }.sortedWith(compareByDescending<SafRemoteEntry> { it.isDir }.thenBy { it.name.lowercase(Locale.ROOT) })
+    }
+
+    private fun statWebDav(endpoint: SafServerEndpoint, normalizedPath: String): SafRemoteEntry {
+        val url = buildItemUrl(endpoint.baseHttpUrl, normalizedPath, trailingSlash = false)
+        val xml = executePropfind(endpoint, url, depth = "0")
+        val parsed = parseWebDavMultiStatus(xml)
+        val match = parsed.firstOrNull { it.relativePath.trim('/') == normalizedPath }
+            ?: parsed.firstOrNull()
+            ?: throw FileNotFoundException("Elemento '$normalizedPath' no encontrado en WebDAV.")
+        val safeName = SafDocumentId.displayNameOf(normalizedPath, match.name)
+        return match.copy(
+            name = safeName,
+            relativePath = normalizedPath,
+        )
+    }
+
+    private fun executePropfind(endpoint: SafServerEndpoint, url: HttpUrl, depth: String): String {
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .method("PROPFIND", PROPFIND_BODY.toRequestBody("application/xml; charset=utf-8".toMediaType()))
+            .header("Depth", depth)
+            .header("Accept", "application/xml, text/xml")
+        endpoint.authHeaderValue?.let { reqBuilder.header("Authorization", it) }
+
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            return when (resp.code) {
+                207, 200 -> resp.body?.string().orEmpty()
+                401, 403 -> throw SafAuthException("Autenticación WebDAV rechazada (HTTP ${resp.code}).")
+                404 -> throw FileNotFoundException("Ruta WebDAV no encontrada: ${url.encodedPath}")
+                else -> throw SafProviderException("Error WebDAV PROPFIND HTTP ${resp.code}.")
+            }
+        }
+    }
+
+    // ---- HTTP (rclone serve http HTML index + HEAD) ----
+
+    private fun listHttpChildren(endpoint: SafServerEndpoint, normalizedDir: String): List<SafRemoteEntry> {
+        val url = buildItemUrl(endpoint.baseHttpUrl, normalizedDir, trailingSlash = true)
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "text/html, */*;q=0.1")
+        endpoint.authHeaderValue?.let { reqBuilder.header("Authorization", it) }
+
+        val html = client.newCall(reqBuilder.build()).execute().use { resp ->
+            when (resp.code) {
+                200 -> {
+                    val ct = resp.header("Content-Type").orEmpty()
+                    if (!ct.contains("html", ignoreCase = true) && ct.isNotBlank()) {
+                        throw SafProviderException("La ruta no es un directorio HTTP navegable.")
+                    }
+                    resp.body?.string().orEmpty()
+                }
+                401, 403 -> throw SafAuthException("Autenticación HTTP rechazada (HTTP ${resp.code}).")
+                404 -> throw FileNotFoundException("Directorio HTTP no encontrado: ${url.encodedPath}")
+                else -> throw SafProviderException("Error HTTP ${resp.code} al listar directorio.")
+            }
+        }
+        return parseHttpDirectoryListing(html, normalizedDir)
+            .sortedWith(compareByDescending<SafRemoteEntry> { it.isDir }.thenBy { it.name.lowercase(Locale.ROOT) })
+    }
+
+    private fun statHttp(endpoint: SafServerEndpoint, normalizedPath: String): SafRemoteEntry {
+        val fileUrl = buildItemUrl(endpoint.baseHttpUrl, normalizedPath, trailingSlash = false)
+        val reqBuilder = Request.Builder().url(fileUrl).head()
+        endpoint.authHeaderValue?.let { reqBuilder.header("Authorization", it) }
+
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            when (resp.code) {
+                200 -> {
+                    val ct = resp.header("Content-Type").orEmpty()
+                    val name = SafDocumentId.displayNameOf(normalizedPath, normalizedPath)
+                    val isDirByHeader = ct.contains("text/html", ignoreCase = true) &&
+                        resp.header("Accept-Ranges") == null &&
+                        resp.header("Content-Length") == null
+                    if (isDirByHeader) {
+                        return SafRemoteEntry(
+                            name = name,
+                            relativePath = normalizedPath,
+                            isDir = true,
+                            sizeBytes = -1L,
+                            lastModifiedMs = -1L,
+                            mimeType = MIME_TYPE_DIR,
+                        )
+                    }
+                    val size = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val modMs = parseHttpDate(resp.header("Last-Modified"))
+                    val mime = RemoteFileOpener.detectMimeType(name, ct)
+                    return SafRemoteEntry(
+                        name = name,
+                        relativePath = normalizedPath,
+                        isDir = false,
+                        sizeBytes = size,
+                        lastModifiedMs = modMs,
+                        mimeType = mime,
+                    )
+                }
+                301, 302, 303, 307, 308 -> {
+                    val loc = resp.header("Location").orEmpty()
+                    if (loc.endsWith('/')) {
+                        val name = SafDocumentId.displayNameOf(normalizedPath, normalizedPath)
+                        return SafRemoteEntry(
+                            name = name,
+                            relativePath = normalizedPath,
+                            isDir = true,
+                            sizeBytes = -1L,
+                            lastModifiedMs = -1L,
+                            mimeType = MIME_TYPE_DIR,
+                        )
+                    }
+                    throw FileNotFoundException("Redirección inesperada para '$normalizedPath'.")
+                }
+                401, 403 -> throw SafAuthException("Autenticación HTTP rechazada (HTTP ${resp.code}).")
+                404 -> throw FileNotFoundException("Elemento '$normalizedPath' no encontrado en servidor HTTP.")
+                else -> throw SafProviderException("Error HTTP ${resp.code} al consultar '$normalizedPath'.")
+            }
+        }
+    }
+
+    companion object {
+        const val MIME_TYPE_DIR = "vnd.android.document/directory"
+
+        private val PROPFIND_BODY = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <D:propfind xmlns:D="DAV:">
+              <D:prop>
+                <D:displayname/>
+                <D:resourcetype/>
+                <D:getcontentlength/>
+                <D:getlastmodified/>
+                <D:getcontenttype/>
+              </D:prop>
+            </D:propfind>
+        """.trimIndent()
+
+        private val CONTENT_RANGE_PATTERN = Pattern.compile(
+            "^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$",
+            Pattern.CASE_INSENSITIVE,
+        )
+        private val UNSATISFIABLE_RANGE_PATTERN = Pattern.compile(
+            "^bytes\\s+\\*/(\\d+)$",
+            Pattern.CASE_INSENSITIVE,
+        )
+        private val HTML_ANCHOR_PATTERN = Pattern.compile(
+            "<a\\b[^>]*href\\s*=\\s*\"([^\"]+)\"[^>]*>([\\s\\S]*?)</a>|<a\\b[^>]*href\\s*=\\s*'([^']+)'[^>]*>([\\s\\S]*?)</a>",
+            Pattern.CASE_INSENSITIVE,
+        )
+        private val HTML_TAG_PATTERN = Pattern.compile("<[^>]+>")
+
+        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
+            .build()
+
+        /**
+         * Resolves the local loopback URL for KiwaSync's own running `rclone serve` instance.
+         * Never opens additional LAN access or embeds passwords in the URL.
+         */
+        fun resolveLoopbackEndpoint(
+            config: LocalServerConfig,
+            boundAddress: String,
+            passwordChars: CharArray?,
+        ): SafServerEndpoint {
+            try {
+                val (host, port) = parseBoundHostAndPort(boundAddress, config.port)
+                val connectHost = when (host) {
+                    "0.0.0.0", "" -> "127.0.0.1"
+                    "::" -> "[::1]"
+                    else -> if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+                }
+                val baseUrl = "${config.protocol.urlScheme}://$connectHost:$port/".toHttpUrl()
+                val authHeader = if (config.authEnabled && config.authUsername.isNotBlank()) {
+                    val pass = passwordChars ?: throw SafAuthException(
+                        "El servidor '${config.name}' requiere contraseña pero no está disponible.",
+                    )
+                    buildBasicAuthHeader(config.authUsername.trim(), pass)
+                } else {
+                    null
+                }
+                return SafServerEndpoint(
+                    baseHttpUrl = baseUrl,
+                    protocol = config.protocol,
+                    authHeaderValue = authHeader,
+                )
+            } finally {
+                passwordChars?.fill('\u0000')
+            }
+        }
+
+        private fun buildBasicAuthHeader(username: String, password: CharArray): String {
+            val userBytes = username.toByteArray(StandardCharsets.UTF_8)
+            val passBytes = String(password).toByteArray(StandardCharsets.UTF_8)
+            val combined = ByteArray(userBytes.size + 1 + passBytes.size)
+            return try {
+                System.arraycopy(userBytes, 0, combined, 0, userBytes.size)
+                combined[userBytes.size] = ':'.code.toByte()
+                System.arraycopy(passBytes, 0, combined, userBytes.size + 1, passBytes.size)
+                "Basic " + Base64.getEncoder().encodeToString(combined)
+            } finally {
+                passBytes.fill(0)
+                combined.fill(0)
+            }
+        }
+
+        fun parseBoundHostAndPort(boundAddress: String, fallbackPort: Int): Pair<String, Int> {
+            val clean = boundAddress.trim()
+            if (clean.isEmpty()) return "127.0.0.1" to fallbackPort
+            if (clean.startsWith('[')) {
+                val close = clean.indexOf(']')
+                if (close > 1) {
+                    val host = clean.substring(1, close)
+                    val port = clean.substring(close + 1).removePrefix(":").toIntOrNull() ?: fallbackPort
+                    return host to port
+                }
+            }
+            val colon = clean.lastIndexOf(':')
+            if (colon > 0) {
+                val host = clean.substring(0, colon)
+                val port = clean.substring(colon + 1).toIntOrNull() ?: fallbackPort
+                return host to port
+            }
+            return clean to fallbackPort
+        }
+
+        fun buildItemUrl(baseUrl: HttpUrl, normalizedRelativePath: String, trailingSlash: Boolean): HttpUrl {
+            val builder = baseUrl.newBuilder().encodedPath("/")
+            if (normalizedRelativePath.isNotEmpty()) {
+                for (segment in normalizedRelativePath.split('/')) {
+                    builder.addPathSegment(segment)
+                }
+            }
+            if (trailingSlash) {
+                builder.addPathSegment("")
+            }
+            return builder.build()
+        }
+
+        fun parseContentRange(header: String?): ContentRangeHeader? {
+            val raw = header?.trim() ?: return null
+            val m = CONTENT_RANGE_PATTERN.matcher(raw)
+            if (!m.matches()) return null
+            val start = m.group(1)?.toLongOrNull() ?: return null
+            val end = m.group(2)?.toLongOrNull() ?: return null
+            val totalStr = m.group(3)
+            val total = if (totalStr == "*") null else totalStr?.toLongOrNull()
+            return ContentRangeHeader(start = start, endInclusive = end, totalLength = total)
+        }
+
+        fun parseHttpDate(value: String?): Long {
+            val raw = value?.trim().orEmpty()
+            if (raw.isEmpty()) return -1L
+            return runCatching {
+                ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+            }.getOrDefault(-1L)
+        }
+
+        /**
+         * RFC 3986 UTF-8 percent decoder for URL path segments.
+         * Unlike `URLDecoder.decode`, preserves literal `+` characters verbatim.
+         */
+        fun percentDecodePath(encoded: String): String {
+            if (!encoded.contains('%')) return encoded
+            val bytes = encoded.toByteArray(StandardCharsets.US_ASCII)
+            val out = java.io.ByteArrayOutputStream(bytes.size)
+            var i = 0
+            while (i < bytes.size) {
+                val b = bytes[i]
+                if (b == '%'.code.toByte() && i + 2 < bytes.size) {
+                    val hi = hexDigit(bytes[i + 1])
+                    val lo = hexDigit(bytes[i + 2])
+                    if (hi >= 0 && lo >= 0) {
+                        out.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                out.write(b.toInt())
+                i++
+            }
+            return String(out.toByteArray(), StandardCharsets.UTF_8)
+        }
+
+        private fun hexDigit(byte: Byte): Int = when (val c = byte.toInt().toChar()) {
+            in '0'..'9' -> c - '0'
+            in 'a'..'f' -> c - 'a' + 10
+            in 'A'..'F' -> c - 'A' + 10
+            else -> -1
+        }
+
+        fun parseWebDavMultiStatus(xml: String): List<SafRemoteEntry> {
+            val factory = XmlPullParserFactory.newInstance().apply {
+                isNamespaceAware = true
+            }
+            val parser = factory.newPullParser()
+            parser.setInput(StringReader(xml))
+
+            val results = mutableListOf<SafRemoteEntry>()
+            var inResponse = false
+            var inResourceType = false
+            var currentTag: String? = null
+
+            var href = ""
+            var displayName = ""
+            var isCollection = false
+            var sizeBytes = -1L
+            var modMs = -1L
+            var contentType = ""
+
+            var eventType = parser.eventType
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                when (eventType) {
+                    XmlPullParser.START_TAG -> {
+                        val name = parser.name?.lowercase(Locale.ROOT).orEmpty()
+                        currentTag = name
+                        when (name) {
+                            "response" -> {
+                                inResponse = true
+                                inResourceType = false
+                                href = ""
+                                displayName = ""
+                                isCollection = false
+                                sizeBytes = -1L
+                                modMs = -1L
+                                contentType = ""
+                            }
+                            "resourcetype" -> if (inResponse) inResourceType = true
+                            "collection" -> if (inResponse && inResourceType) isCollection = true
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (inResponse) {
+                            val text = parser.text.orEmpty()
+                            when (currentTag) {
+                                "href" -> href += text
+                                "displayname" -> displayName += text
+                                "getcontentlength" -> {
+                                    val trimmed = text.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        sizeBytes = trimmed.toLongOrNull() ?: sizeBytes
+                                    }
+                                }
+                                "getlastmodified" -> {
+                                    val parsed = parseHttpDate(text)
+                                    if (parsed >= 0L) modMs = parsed
+                                }
+                                "getcontenttype" -> contentType += text
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val name = parser.name?.lowercase(Locale.ROOT).orEmpty()
+                        if (name == "resourcetype") inResourceType = false
+                        if (name == "response" && inResponse) {
+                            inResponse = false
+                            val rawPath = extractPathFromHref(href.trim())
+                            val decodedPath = percentDecodePath(rawPath).trim('/')
+                            val isDir = isCollection || rawPath.endsWith('/')
+                            val safeRel = if (decodedPath.isEmpty()) {
+                                ""
+                            } else {
+                                runCatching { SafDocumentId.normalizeAndValidatePath(decodedPath) }.getOrNull()
+                            }
+                            if (safeRel != null) {
+                                val resolvedName = displayName.trim().takeIf { it.isNotEmpty() && !it.contains('/') }
+                                    ?: safeRel.substringAfterLast('/')
+                                val mime = if (isDir) {
+                                    MIME_TYPE_DIR
+                                } else {
+                                    RemoteFileOpener.detectMimeType(resolvedName, contentType.trim())
+                                }
+                                results.add(
+                                    SafRemoteEntry(
+                                        name = resolvedName,
+                                        relativePath = safeRel,
+                                        isDir = isDir,
+                                        sizeBytes = if (isDir) -1L else sizeBytes,
+                                        lastModifiedMs = modMs,
+                                        mimeType = mime,
+                                    ),
+                                )
+                            }
+                        }
+                        currentTag = null
+                    }
+                }
+                eventType = parser.next()
+            }
+            return results
+        }
+
+        private fun extractPathFromHref(href: String): String {
+            if (href.isEmpty()) return ""
+            return if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
+                runCatching { URI(href).rawPath.orEmpty() }.getOrDefault("")
+            } else {
+                href.substringBefore('?').substringBefore('#')
+            }
+        }
+
+        fun parseHttpDirectoryListing(html: String, currentDirPath: String): List<SafRemoteEntry> {
+            val entriesByPath = linkedMapOf<String, SafRemoteEntry>()
+            val matcher = HTML_ANCHOR_PATTERN.matcher(html)
+            while (matcher.find()) {
+                val rawHref = (matcher.group(1) ?: matcher.group(3)).orEmpty().trim()
+                val rawLabel = (matcher.group(2) ?: matcher.group(4)).orEmpty()
+                if (rawHref.isEmpty()) continue
+                if (rawHref.startsWith("?") || rawHref.startsWith("#")) continue
+                if (rawHref.startsWith("http://", ignoreCase = true) || rawHref.startsWith("https://", ignoreCase = true)) continue
+                if (rawHref.startsWith("javascript:", ignoreCase = true) || rawHref.startsWith("mailto:", ignoreCase = true)) continue
+
+                val cleanHref = rawHref.substringBefore('?').substringBefore('#')
+                if (cleanHref == "." || cleanHref == "./" || cleanHref == ".." || cleanHref == "../" || cleanHref == "/") {
+                    continue
+                }
+                val isDir = cleanHref.endsWith('/')
+                val relativeHref = if (cleanHref.startsWith('/')) {
+                    // Absolute path href (e.g. "/Fotos/viaje.jpg" or "/sub/item")
+                    val decodedAbs = percentDecodePath(cleanHref).trim('/')
+                    val base = currentDirPath.trim('/')
+                    if (base.isEmpty()) {
+                        decodedAbs
+                    } else {
+                        if (decodedAbs == base || !decodedAbs.startsWith("$base/")) continue
+                        decodedAbs.removePrefix("$base/")
+                    }
+                } else {
+                    percentDecodePath(cleanHref).trim('/')
+                }
+
+                // Skip nested paths or parent traversals in flat child listing
+                if (relativeHref.isEmpty() || relativeHref == "." || relativeHref == "..") continue
+                if (relativeHref.contains('/') || relativeHref.contains('\\')) continue
+
+                val fullRelPath = runCatching {
+                    SafDocumentId.joinPath(currentDirPath, relativeHref)
+                }.getOrNull() ?: continue
+
+                val cleanLabel = unescapeHtmlBasic(HTML_TAG_PATTERN.matcher(rawLabel).replaceAll(""))
+                    .trim()
+                    .removeSuffix("/")
+                val displayName = cleanLabel.takeIf { it.isNotEmpty() && it != relativeHref && !it.contains('/') && it != "Parent Directory" }
+                    ?: relativeHref
+                if (displayName == "Parent Directory") continue
+
+                val mime = if (isDir) {
+                    MIME_TYPE_DIR
+                } else {
+                    RemoteFileOpener.detectMimeType(relativeHref, null)
+                }
+
+                entriesByPath.putIfAbsent(
+                    fullRelPath,
+                    SafRemoteEntry(
+                        name = relativeHref.ifBlank { displayName },
+                        relativePath = fullRelPath,
+                        isDir = isDir,
+                        sizeBytes = -1L,
+                        lastModifiedMs = -1L,
+                        mimeType = mime,
+                    ),
+                )
+            }
+            return entriesByPath.values.toList()
+        }
+
+        private fun unescapeHtmlBasic(input: String): String = input
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+    }
+}

@@ -110,7 +110,13 @@ class KiwaSyncContainer(private val application: Application) {
                 summaryText = summary,
                 dlnaActiveCount = dlnaActiveCount,
             )
+            com.example.provider.KiwaDocumentsProvider.notifyRootsChanged(application)
         },
+    )
+
+    val safDocumentBackend = com.example.provider.KiwaSafBackend(
+        serverRepository = localServerRepository,
+        serverManager = localServerManager,
     )
 
     fun notifyConfigChanged() {
