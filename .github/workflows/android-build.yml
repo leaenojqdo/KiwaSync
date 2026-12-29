@@ -183,70 +183,54 @@ jobs:
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Compilar APK optimizado (R8 + librclone.aar real)
+      - name: Preparar keystore de firma permanente
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_B64:?Falta ANDROID_KEYSTORE_BASE64}"
+          : "${STORE_PASS:?Falta ANDROID_KEYSTORE_PASSWORD}"
+          : "${KEY_PASS:?Falta ANDROID_KEY_PASSWORD}"
+          : "${KEY_ALIAS:?Falta ANDROID_KEY_ALIAS}"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/kiwasync-release.jks"
+          test -s "${RUNNER_TEMP}/kiwasync-release.jks"
+          keytool -list -keystore "${RUNNER_TEMP}/kiwasync-release.jks" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null
+          {
+            echo "KEYSTORE_PATH=${RUNNER_TEMP}/kiwasync-release.jks"
+            echo "STORE_PASSWORD=$STORE_PASS"
+            echo "KEY_PASSWORD=$KEY_PASS"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+          } >> "$GITHUB_ENV"
+
+      - name: Compilar APK optimizado y Release con firma permanente
         run: |
           set -euo pipefail
           test -s app/libs/librclone.aar
           chmod +x gradlew
-          ./gradlew :app:assembleOptimized -PkiwaArm64Only=true --no-daemon
+          ./gradlew :app:assembleOptimized :app:assembleRelease -PkiwaArm64Only=true --no-daemon
+          OPTIMIZED_APK="$(find app/build/outputs/apk/optimized -maxdepth 1 -name '*.apk' -print -quit)"
+          RELEASE_APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
+          test -s "$OPTIMIZED_APK"
+          test -s "$RELEASE_APK"
+          for APK in "$OPTIMIZED_APK" "$RELEASE_APK"; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+            unzip -l "$APK" | grep -E "lib/arm64-v8a/libgojni\.so$"
+          done
 
-      - name: Verificar que el APK optimizado contiene libgojni.so (arm64-v8a)
-        run: |
-          set -euo pipefail
-          APK_PATH="$(ls app/build/outputs/apk/optimized/*.apk | head -n1)"
-          test -s "$APK_PATH"
-          echo "Verificando contenido nativo de ${APK_PATH}..."
-          unzip -l "$APK_PATH" | grep -E "lib/arm64-v8a/libgojni\.so$"
-
-      - name: Subir APK optimizado
+      - name: Subir APK Release firmado
         uses: actions/upload-artifact@v6
         with:
-          name: kiwasync-debug-apk
-          if-no-files-found: error
-          retention-days: 30
-          path: |
-            app/build/outputs/apk/optimized/*.apk
-            app/libs/librclone-meta.json
-
-      - name: Comprobar si existen secrets de firma release
-        id: release_secrets
-        env:
-          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          STORE_PASS: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [[ -n "$KEYSTORE_B64" && -n "$STORE_PASS" && -n "$KEY_PASS" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Secrets de firma release no configurados; se omite assembleRelease."
-          fi
-
-      - name: Compilar APK Release firmado
-        if: steps.release_secrets.outputs.enabled == 'true'
-        env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
-          export KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
-          ./gradlew :app:assembleRelease -PkiwaArm64Only=true --no-daemon
-          RELEASE_APK="$(ls app/build/outputs/apk/release/*.apk | head -n1)"
-          unzip -l "$RELEASE_APK" | grep -E "lib/arm64-v8a/libgojni\.so$"
-
-      - name: Subir APK Release
-        if: steps.release_secrets.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: kiwasync-release-apk
+          name: kiwasync-release-apks
           if-no-files-found: error
           retention-days: 90
           path: |
+            app/build/outputs/apk/optimized/*.apk
             app/build/outputs/apk/release/*.apk
             app/libs/librclone-meta.json
-
       - name: Preparar archivos descargables de la Release
         run: |
           set -euo pipefail
