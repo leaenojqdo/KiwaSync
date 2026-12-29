@@ -52,10 +52,22 @@ class KiwaFishBridgeProvider : ContentProvider() {
                 Bundle().apply { putString(KEY_ENTRIES_JSON, result.toString()) }
             }
             METHOD_STAT_ENTRY -> {
-                val serverId = extras.getString(KEY_SERVER_ID).orEmpty()
-                val relativePath = extras.getString(KEY_RELATIVE_PATH).orEmpty()
+                val serverId = argsBundle.getString(KEY_SERVER_ID).orEmpty()
+                val relativePath = argsBundle.getString(KEY_RELATIVE_PATH).orEmpty()
                 val entry = backend.statRemoteEntry(serverId, relativePath)
                 Bundle().apply { putString(KEY_ENTRY_JSON, entryToJson(entry).toString()) }
+            }
+            METHOD_GET_ENDPOINT -> {
+                val serverId = argsBundle.getString(KEY_SERVER_ID).orEmpty()
+                val server = backend.resolveKiwaFishEndpoint(serverId)
+                val endpoint = JSONObject()
+                    .put("id", server.id)
+                    .put("name", server.name)
+                    .put("protocol", server.protocol)
+                    .put("active", server.active)
+                    .put("baseUrl", server.baseUrl ?: JSONObject.NULL)
+                    .put("authorization", server.authorization ?: JSONObject.NULL)
+                Bundle().apply { putString(KEY_ENDPOINT_JSON, endpoint.toString()) }
             }
             else -> throw IllegalArgumentException("Método IPC no compatible.")
         }
