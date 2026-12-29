@@ -27,8 +27,8 @@ android {
     applicationId = "com.aistudio.kiwasync.kwrcln"
     minSdk = 30
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = 2
+    versionName = "1.0.1"
 
     buildConfigField("String", "PINNED_RCLONE_VERSION", "\"$pinnedRcloneVersion\"")
     buildConfigField("String", "GITHUB_REPO", "\"leaenojqdo/KiwaSync\"")
