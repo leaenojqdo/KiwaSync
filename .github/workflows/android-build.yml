@@ -80,7 +80,7 @@ jobs:
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "ndk;${{ steps.meta.outputs.ndk_version }}"
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;${{ steps.meta.outputs.ndk_version }}"
           echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${{ steps.meta.outputs.ndk_version }}" >> "$GITHUB_ENV"
 
       - name: Compilar y verificar librclone.aar
@@ -215,11 +215,20 @@ jobs:
           RELEASE_APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
           test -s "$OPTIMIZED_APK"
           test -s "$RELEASE_APK"
+          EXPECTED_CERT=""
           for APK in "$OPTIMIZED_APK" "$RELEASE_APK"; do
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+            CERT_SHA="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+            test -n "$CERT_SHA"
+            if [[ -z "$EXPECTED_CERT" ]]; then
+              EXPECTED_CERT="$CERT_SHA"
+            elif [[ "$CERT_SHA" != "$EXPECTED_CERT" ]]; then
+              echo "ERROR: Los APK no comparten el mismo certificado de firma." >&2
+              exit 1
+            fi
             unzip -l "$APK" | grep -E "lib/arm64-v8a/libgojni\.so$"
           done
+          echo "Certificado SHA-256 verificado para ambos APK: $EXPECTED_CERT"
 
       - name: Subir APK Release firmado
         uses: actions/upload-artifact@v6
@@ -264,7 +273,7 @@ jobs:
             - Commit: ${{ github.sha }}
             - rclone: ${{ needs.build-librclone.outputs.rclone_version }}
 
-            Los APK están adjuntos a esta Release. El APK optimizado se publica siempre; el APK firmado de Release se adjunta cuando los secrets de firma están configurados.
+            Los APK están adjuntos a esta Release. Los APK optimizado y Release se firman con la identidad permanente de KiwaSync y se verifican antes de publicarse.
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
