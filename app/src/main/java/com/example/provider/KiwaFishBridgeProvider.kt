@@ -6,7 +6,6 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
-import android.os.Process
 import com.example.KiwaSyncApplication
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,7 +73,6 @@ class KiwaFishBridgeProvider : ContentProvider() {
     private fun enforceKiwaFishCaller() {
         val ctx = context ?: throw IllegalStateException("Provider sin contexto.")
         val callerUid = Binder.getCallingUid()
-        if (callerUid == Process.myUid()) return
         val packages = ctx.packageManager.getPackagesForUid(callerUid).orEmpty()
         if (packages.size != 1 || packages[0] != KIWA_FISH_PACKAGE) {
             throw SecurityException("Solo KiwaFish puede consultar este proveedor.")
