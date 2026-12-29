@@ -2,6 +2,18 @@
 
 KiwaSync es una aplicación Android para administrar almacenamiento remoto, transferencias y servidores locales de archivos y medios. Integra rclone como motor y añade una interfaz Android nativa.
 
+## Integración privada con KiwaFish
+
+KiwaSync conserva su `DocumentsProvider` para los selectores Android. Además, expone un proveedor IPC independiente para la integración con KiwaFish:
+
+- `listServers` entrega IDs estables, protocolo y estado de los servidores HTTP/WebDAV configurados, sin endpoints ni credenciales.
+- `listChildren` y `statEntry` reutilizan el cliente HTTP/WebDAV existente para metadatos.
+- `getEndpoint` solo se ejecuta al abrir un medio y entrega el endpoint loopback junto con el encabezado Authorization transitorio.
+- Cada llamada valida el UID y exige que el único paquete asociado sea `io.github.leaenojqdo.kiwafish`. La visibilidad del paquete está declarada para Android 11+.
+- Los servidores detenidos siguen apareciendo como raíces no disponibles, de modo que Jellyfin pueda distinguir una interrupción temporal de una eliminación.
+
+El proveedor no crea otro motor rclone, no modifica el contrato SAF actual y no persiste credenciales en KiwaFish. Para usar la integración se necesita instalar una compilación de KiwaSync que incluya este proveedor.
+
 ## Tecnologías y herramientas
 
 - Kotlin y Jetpack Compose para la aplicación Android.
