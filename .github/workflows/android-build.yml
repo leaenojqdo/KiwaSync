@@ -115,6 +115,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Verificar contrato privado IPC de KiwaFish
+        run: python3 scripts/verify-kiwafish-bridge.py
+
       - name: Descargar librclone.aar verificado
         uses: actions/download-artifact@v7
         with:
