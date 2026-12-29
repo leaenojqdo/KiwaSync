@@ -60,6 +60,7 @@ checks = {
         "fun listKiwaFishRemoteServers()" in backend
         and "runtimeStates.value" in backend
         and "active = active" in backend
+        and 'host in setOf("", "0.0.0.0", "::", "127.0.0.1", "::1")' in backend
         and "El servidor remoto está detenido o no disponible en KiwaSync." in backend
         and "throw IOException" in backend
     ),
