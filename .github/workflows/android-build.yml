@@ -3,6 +3,10 @@ name: KiwaSync Android Build
 on:
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: "Publicar GitHub Release con los artefactos generados"
+        type: boolean
+        default: false
 permissions:
   contents: write
 
