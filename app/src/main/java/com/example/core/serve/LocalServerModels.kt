@@ -190,6 +190,10 @@ data class LocalServerConfig(
     val dlnaUuid: String = "",
     val dlnaFriendlyName: String = "",
     val dlnaInterfaceName: String = "",
+    // Runtime-only Android interface snapshot; never persisted.
+    val dlnaInterfaceIndex: Int = 0,
+    val dlnaInterfaceMtu: Int = 0,
+    val dlnaInterfaceIpv4PrefixLength: Int = 0,
     val dlnaAnnounceIntervalSec: Int = DEFAULT_DLNA_ANNOUNCE_INTERVAL_SEC,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),

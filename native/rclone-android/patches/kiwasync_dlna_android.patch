@@ -1,0 +1,166 @@
+diff --git a/cmd/serve/dlna/dlna.go b/cmd/serve/dlna/dlna.go
+--- a/cmd/serve/dlna/dlna.go
++++ b/cmd/serve/dlna/dlna.go
+@@ -48,6 +48,22 @@ var OptionsInfo = fs.Options{{
+ 	Name:    "interface",
+ 	Default: []string{},
+ 	Help:    "The interface to use for SSDP (repeat as necessary)",
++}, {
++	Name:    "interface_index",
++	Default: 0,
++	Help:    "Android interface index supplied by KiwaSync",
++}, {
++	Name:    "interface_mtu",
++	Default: 0,
++	Help:    "Android interface MTU supplied by KiwaSync",
++}, {
++	Name:    "interface_ipv4",
++	Default: "",
++	Help:    "Android interface IPv4 address supplied by KiwaSync",
++}, {
++	Name:    "interface_prefix_length",
++	Default: 0,
++	Help:    "Android interface IPv4 prefix length supplied by KiwaSync",
+ }, {
+ 	Name:    "announce_interval",
+@@ -63,6 +79,10 @@ type Options struct {
+ 	LogTrace         bool        `config:"log_trace"`
+ 	InterfaceNames   []string    `config:"interface"`
++	InterfaceIndex   int         `config:"interface_index"`
++	InterfaceMTU     int         `config:"interface_mtu"`
++	InterfaceIPv4    string      `config:"interface_ipv4"`
++	InterfacePrefixLength int    `config:"interface_prefix_length"`
+ 	AnnounceInterval fs.Duration `config:"announce_interval"`
+ }
+@@ -158,6 +178,7 @@ type server struct {
+ 	Interfaces []net.Interface
++	InterfaceAddrs func(net.Interface) ([]net.Addr, error)
+ 
+ 	HTTPConn       net.Listener
+@@ -170,16 +191,20 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
+ 	}
+ 	interfaces := make([]net.Interface, 0, len(opt.InterfaceNames))
++	interfaceAddrs, err := makeInterfaceAddrs(opt)
++	if err != nil {
++		return nil, err
++	}
+ 	for _, interfaceName := range opt.InterfaceNames {
+-		var err error
+-		intf, err := net.InterfaceByName(interfaceName)
++		intf, err := resolveInterface(interfaceName, opt)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("failed to resolve interface name '%s': %w", interfaceName, err)
+ 		}
+@@ -213,6 +238,7 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
+ 		FriendlyName:     friendlyName,
+ 		RootDeviceUUID:   makeDeviceUUID(friendlyName),
+ 		Interfaces:       interfaces,
++		InterfaceAddrs:   interfaceAddrs,
+ 		waitChan:         make(chan struct{}),
+@@ -244,6 +270,59 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
+ 	return s, nil
+ }
+ 
++// resolveInterface uses Android's interface snapshot, avoiding restricted Netlink lookups.
++func resolveInterface(name string, opt *Options) (*net.Interface, error) {
++	if opt.InterfaceIndex > 0 {
++		if strings.TrimSpace(name) == "" || opt.InterfaceMTU <= 0 {
++			return nil, fmt.Errorf("incomplete Android interface snapshot")
++		}
++		return &net.Interface{
++			Index: opt.InterfaceIndex,
++			MTU:   opt.InterfaceMTU,
++			Name:  name,
++			Flags: net.FlagUp | net.FlagMulticast | net.FlagBroadcast,
++		}, nil
++	}
++	return net.InterfaceByName(name)
++}
++
++// makeInterfaceAddrs supplies the exact Android-selected Wi-Fi IPv4 to SSDP.
++func makeInterfaceAddrs(opt *Options) (func(net.Interface) ([]net.Addr, error), error) {
++	hasSnapshot := opt.InterfaceIndex != 0 || opt.InterfaceMTU != 0 ||
++		opt.InterfaceIPv4 != "" || opt.InterfacePrefixLength != 0
++	if !hasSnapshot {
++		return nil, nil
++	}
++	if opt.InterfaceIndex <= 0 || opt.InterfaceMTU <= 0 ||
++		opt.InterfacePrefixLength < 1 || opt.InterfacePrefixLength > 32 ||
++		len(opt.InterfaceNames) != 1 {
++		return nil, fmt.Errorf("incomplete Android Wi-Fi interface snapshot")
++	}
++	ip := net.ParseIP(opt.InterfaceIPv4).To4()
++	if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
++		return nil, fmt.Errorf("invalid Android Wi-Fi IPv4 address")
++	}
++	mask := net.CIDRMask(opt.InterfacePrefixLength, 32)
++	name, index := opt.InterfaceNames[0], opt.InterfaceIndex
++	return func(intf net.Interface) ([]net.Addr, error) {
++		if intf.Index != index || intf.Name != name {
++			return nil, fmt.Errorf("interface snapshot mismatch")
++		}
++		return []net.Addr{&net.IPNet{IP: ip, Mask: mask}}, nil
++	}, nil
++}
++
+ // UPnPService is the interface for the SOAP service.
+ type UPnPService interface {
+@@ -530,10 +615,16 @@ func (s *server) ssdpInterface(intf net.Interface) {
+-	_, err := intf.Addrs()
+-	if err != nil {
+-		panic(err)
++	if s.InterfaceAddrs != nil {
++		if _, err := s.InterfaceAddrs(intf); err != nil {
++			fs.Errorf(s, "Could not read supplied interface addresses on %s: %v", intf.Name, err)
++			return
++		}
++	} else if _, err := intf.Addrs(); err != nil {
++		fs.Errorf(s, "Could not read interface addresses on %s: %v", intf.Name, err)
++		return
+ 	}
+@@ -550,6 +641,7 @@ func (s *server) ssdpInterface(intf net.Interface) {
+ 		Interface:  intf,
++		InterfaceAddrs: s.InterfaceAddrs,
+ 		AddrString: ssdp.AddrString,
+diff --git a/cmd/serve/dlna/kiwasync_android_test.go b/cmd/serve/dlna/kiwasync_android_test.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/serve/dlna/kiwasync_android_test.go
+@@ -0,0 +1,52 @@
++package dlna
++
++import (
++	"net"
++	"testing"
++)
++
++func TestResolveInterfaceUsesAndroidSnapshotWithoutNetlink(t *testing.T) {
++	opt := &Options{InterfaceIndex: 24, InterfaceMTU: 1500}
++	got, err := resolveInterface("wlan0", opt)
++	if err != nil {
++		t.Fatalf("resolveInterface: %v", err)
++	}
++	if got.Index != 24 || got.Name != "wlan0" || got.MTU != 1500 || !isAppropriatelyConfigured(*got) {
++		t.Fatalf("unexpected interface snapshot: %+v", got)
++	}
++}
++
++func TestMakeInterfaceAddrsUsesOnlySelectedIPv4(t *testing.T) {
++	opt := &Options{InterfaceNames: []string{"wlan0"}, InterfaceIndex: 24, InterfaceMTU: 1500,
++		InterfaceIPv4: "192.168.1.36", InterfacePrefixLength: 24}
++	lookup, err := makeInterfaceAddrs(opt)
++	if err != nil { t.Fatalf("makeInterfaceAddrs: %v", err) }
++	addrs, err := lookup(net.Interface{Index: 24, Name: "wlan0"})
++	if err != nil { t.Fatalf("lookup: %v", err) }
++	if len(addrs) != 1 { t.Fatalf("got %d addresses, want exactly one", len(addrs)) }
++	ipNet, ok := addrs[0].(*net.IPNet)
++	if !ok || !ipNet.IP.Equal(net.ParseIP("192.168.1.36").To4()) {
++		t.Fatalf("unexpected address: %#v", addrs[0])
++	}
++	if ipNet.Mask.String() != net.CIDRMask(24, 32).String() { t.Fatalf("unexpected mask: %v", ipNet.Mask) }
++}
++
++func TestMakeInterfaceAddrsRejectsIncompleteSnapshot(t *testing.T) {
++	_, err := makeInterfaceAddrs(&Options{InterfaceIndex: 24})
++	if err == nil { t.Fatal("expected incomplete interface snapshot to fail") }
++}

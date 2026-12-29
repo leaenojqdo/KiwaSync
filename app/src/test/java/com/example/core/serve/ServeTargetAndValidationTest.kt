@@ -240,4 +240,23 @@ class ServeTargetAndValidationTest {
         assertTrue(dupRes.warnings.any { it.contains("UUID") })
         assertTrue(dupRes.warnings.any { it.contains("red local") })
     }
+    @Test
+    fun dlna_passesAndroidInterfaceSnapshotToAvoidNetlinkLookups() {
+        val config = LocalServerConfig(
+            name = "Kiwa TV",
+            protocol = ServerProtocol.DLNA,
+            remoteName = "media",
+            listenAddress = "192.168.1.36",
+            port = 7879,
+            dlnaInterfaceName = "wlan0",
+            dlnaInterfaceIndex = 24,
+            dlnaInterfaceMtu = 1500,
+            dlnaInterfaceIpv4PrefixLength = 24,
+        )
+        val params = ServeTargetBuilder.buildServeStartParams(config).getOrThrow()
+        assertEquals(24, params.getInt("interface_index"))
+        assertEquals(1500, params.getInt("interface_mtu"))
+        assertEquals("192.168.1.36", params.getString("interface_ipv4"))
+        assertEquals(24, params.getInt("interface_prefix_length"))
+    }
 }

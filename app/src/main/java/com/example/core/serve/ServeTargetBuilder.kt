@@ -104,6 +104,16 @@ object ServeTargetBuilder {
             if (ifaceName.isNotEmpty()) {
                 json.put("interface", org.json.JSONArray().put(ifaceName))
             }
+            // Android 11+ blocks Go's Netlink interface lookup. Pass the framework snapshot.
+            if (config.dlnaInterfaceIndex > 0) {
+                require(ifaceName.isNotEmpty()) { "Falta el nombre de la interfaz Wi-Fi DLNA." }
+                require(config.dlnaInterfaceMtu > 0) { "MTU de interfaz Wi-Fi no válido." }
+                require(config.dlnaInterfaceIpv4PrefixLength in 1..32) { "Prefijo IPv4 de interfaz Wi-Fi no válido." }
+                json.put("interface_index", config.dlnaInterfaceIndex)
+                json.put("interface_mtu", config.dlnaInterfaceMtu)
+                json.put("interface_ipv4", config.listenAddress)
+                json.put("interface_prefix_length", config.dlnaInterfaceIpv4PrefixLength)
+            }
 
             val maxSize = config.vfsCachePreset.cacheMaxSize
             if (config.vfsCachePreset != VfsCachePreset.STREAM_OFF && maxSize != null) {

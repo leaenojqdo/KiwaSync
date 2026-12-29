@@ -7,6 +7,12 @@ La versión y los parámetros del motor se centralizan en `native/rclone-android
 El paquete oficial `github.com/rclone/rclone/librclone/gomobile` no expone métodos para configurar variables de entorno del proceso Go antes de llamar a `RcloneInitialize()`.
 Durante la compilación, `build-librclone.sh` copia `patches/kiwasync_env.go` dentro de `librclone/gomobile/` añadiendo únicamente wrappers sobre `os.Setenv` / `os.Unsetenv` / `os.Getenv` con una lista blanca estricta (`RCLONE_CONFIG`, `RCLONE_CONFIG_PASS`, `RCLONE_ASK_PASSWORD`, `TMPDIR`, `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `GOMEMLIMIT`, etc.). No se mantiene una bifurcación completa de rclone.
 
+## Compatibilidad DLNA con Android 11+
+
+La ruta DLNA/SSDP recibe desde Android (ConnectivityManager + NetworkInterface) el nombre, índice, MTU, IPv4 y prefijo de la interfaz Wi-Fi activa. El parche de rclone construye `net.Interface` con ese snapshot y entrega a SSDP una función `InterfaceAddrs` basada en la IPv4 obtenida por Android, sin recurrir a las consultas Netlink bloqueadas.
+
+El build fija `anacrolix/dms@ed8d06b42166c34d490d1171cead1989db2abc2e`, que añade `ssdp.Server.InterfaceAddrs`. Antes de gomobile se aplica y prueba el parche de rclone. Si faltan datos del snapshot, DLNA falla explícitamente en lugar de escuchar en todas las interfaces.
+
 ## Requisitos de compilación
 * `go` compatible con la directiva `go X.Y` del `go.mod` de la release oficial de rclone (el script valida automáticamente esta condición y falla si Go es anterior).
 * Android NDK **28 o superior** (verificado por el script).

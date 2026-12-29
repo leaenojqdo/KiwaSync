@@ -208,7 +208,13 @@ class LocalServerManager(
                     config.name,
                     "DLNA requiere Wi-Fi activa con IPv4 privada y multicast. KiwaSync no modifica el estado del Wi-Fi.",
                 )
-            config = config.copy(listenAddress = wifi.ipv4Address, dlnaInterfaceName = wifi.name)
+            config = config.copy(
+                listenAddress = wifi.ipv4Address,
+                dlnaInterfaceName = wifi.name,
+                dlnaInterfaceIndex = wifi.interfaceIndex,
+                dlnaInterfaceMtu = wifi.interfaceMtu,
+                dlnaInterfaceIpv4PrefixLength = wifi.ipv4PrefixLength,
+            )
             logger("INFO", "DLNA fijado a Wi-Fi ${wifi.name} (${wifi.ipv4Address}); SSDP no usará otras interfaces.")
         }
 

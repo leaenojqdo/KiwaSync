@@ -97,6 +97,20 @@ fi
 echo "==> Aplicando shim mínimo documentado (kiwasync_env.go) en librclone/gomobile..."
 cp "${PATCH_FILE}" "${WORK_DIR}/rclone/librclone/gomobile/kiwasync_env.go"
 
+echo "==> Aplicando compatibilidad DLNA/SSDP Android 11+ sin Netlink..."
+DMS_ANDROID_COMMIT="ed8d06b42166c34d490d1171cead1989db2abc2e"
+DLNA_PATCH="${SCRIPT_DIR}/patches/kiwasync_dlna_android.patch"
+if [[ ! -s "${DLNA_PATCH}" ]]; then echo "ERROR: Falta ${DLNA_PATCH}" >&2; exit 1; fi
+(
+  cd "${WORK_DIR}/rclone"
+  # Resolve the upstream commit to its immutable Go pseudo-version in go.mod/go.sum.
+  go get "github.com/anacrolix/dms@${DMS_ANDROID_COMMIT}"
+  go mod download github.com/anacrolix/dms
+  git apply --check "${DLNA_PATCH}"
+  git apply "${DLNA_PATCH}"
+  go test ./cmd/serve/dlna
+)
+
 echo "==> Instalando herramientas gomobile / gobind..."
 MOBILE_VER="$(grep -E 'golang\.org/x/mobile[[:space:]]+v' "${WORK_DIR}/rclone/go.mod" | head -n1 | awk '{print $2}' || true)"
 if [[ -n "${MOBILE_VER}" ]]; then

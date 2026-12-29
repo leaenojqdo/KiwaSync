@@ -17,6 +17,9 @@ data class NetworkInterfaceInfo(
     val supportsMulticast: Boolean,
     val isPrivateLan: Boolean,
     val isWifiLike: Boolean,
+    val interfaceIndex: Int = 0,
+    val interfaceMtu: Int = 0,
+    val ipv4PrefixLength: Int = 0,
 )
 
 /**
@@ -43,11 +46,12 @@ object NetworkAddressProvider {
         val supportsMulticast = runCatching { networkInterface.supportsMulticast() }.getOrDefault(false)
         if (!supportsMulticast) return null
 
-        val ipv4 = linkProperties.linkAddresses.asSequence()
-            .map { it.address }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress && isPrivateIpv4(it.hostAddress ?: "") }
-            ?: return null
+        val ipv4LinkAddress = linkProperties.linkAddresses.firstOrNull { linkAddress ->
+            val address = linkAddress.address
+            address is Inet4Address && !address.isLoopbackAddress &&
+                !address.isLinkLocalAddress && isPrivateIpv4(address.hostAddress ?: "")
+        } ?: return null
+        val ipv4 = ipv4LinkAddress.address as Inet4Address
 
         NetworkInterfaceInfo(
             name = interfaceName,
@@ -55,6 +59,9 @@ object NetworkAddressProvider {
             supportsMulticast = true,
             isPrivateLan = true,
             isWifiLike = true,
+            interfaceIndex = networkInterface.index,
+            interfaceMtu = networkInterface.mtu,
+            ipv4PrefixLength = ipv4LinkAddress.prefixLength,
         )
     }.getOrNull()
 
