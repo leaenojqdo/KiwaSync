@@ -6,8 +6,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: kiwasync-android-${{ github.ref }}
-  # No cancelar una compilación anterior: cada ejecución manual debe poder publicar su Release.
+  # Cada run tiene su propio grupo para que una ejecución nueva no cancele otra pendiente.
+  group: kiwasync-android-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
