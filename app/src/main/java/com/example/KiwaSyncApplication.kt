@@ -111,12 +111,35 @@ class KiwaSyncContainer(private val application: Application) {
                 dlnaActiveCount = dlnaActiveCount,
             )
             com.example.provider.KiwaDocumentsProvider.notifyRootsChanged(application)
+            safDocumentBackend.invalidateCacheForServer()
         },
     )
 
-    val safDocumentBackend = com.example.provider.KiwaSafBackend(
+    private val safDiagnosticsLogger: (com.example.provider.SafDiagnosticEvent) -> Unit = { event ->
+        if (event.error != null || event.operation == "openStream" || event.operation == "onRelease" || event.operation == "onGetSize") {
+            val msg = buildString {
+                append("op=").append(event.operation)
+                append(" proto=").append(event.protocol)
+                if (event.statusCode > 0) append(" http=").append(event.statusCode)
+                if (event.offset >= 0L) append(" off=").append(event.offset)
+                if (event.receivedBytes >= 0) append(" rx=").append(event.receivedBytes)
+                if (event.contentLength >= 0L) append(" cl=").append(event.contentLength)
+                if (event.latencyMs >= 0L) append(" ms=").append(event.latencyMs)
+                if (!event.contentRange.isNullOrBlank()) append(" cr=").append(event.contentRange)
+                if (event.streamReused) append(" reused=true")
+                if (event.cacheHit) append(" cache=true")
+                event.error?.let { append(" err=").append(it) }
+            }
+            val level = if (event.error != null) "WARN" else "INFO"
+            appScope.launch { appendLog(level, "SAF", msg) }
+        }
+    }
+
+    val safDocumentBackend: com.example.provider.KiwaSafBackend = com.example.provider.KiwaSafBackend(
         serverRepository = localServerRepository,
         serverManager = localServerManager,
+        httpClient = com.example.provider.SafHttpRangeClient(diagnostics = safDiagnosticsLogger),
+        diagnostics = safDiagnosticsLogger,
     )
 
     fun notifyConfigChanged() {

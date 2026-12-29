@@ -165,12 +165,17 @@ class KiwaDocumentsProvider : DocumentsProvider() {
         }
 
         return try {
-            storageManager.openProxyFileDescriptor(
+            val pfd = storageManager.openProxyFileDescriptor(
                 ParcelFileDescriptor.MODE_READ_ONLY,
                 callback,
                 nextProxyHandler(),
             )
+            // After returning the PFD, Android FUSE owns callback.onRelease() on close.
+            // Detach signal listener so callers canceling/recycling their open-signal never kill playback.
+            signal?.setOnCancelListener(null)
+            pfd
         } catch (e: IOException) {
+            signal?.setOnCancelListener(null)
             callback.onRelease()
             throw FileNotFoundException(e.message ?: "No se pudo crear el descriptor virtual.")
         }

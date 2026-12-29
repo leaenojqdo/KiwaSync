@@ -335,6 +335,7 @@ class SafHttpRangeClientAndProxyTest {
             rootDisplayName = "WebDAV — Loopback",
             httpClient = client,
             initialKnownSize = -1L,
+            useOpenEndedStreaming = false,
         )
 
         assertEquals(payloadSize.toLong(), callback.onGetSize())
@@ -529,7 +530,14 @@ class SafHttpRangeClientAndProxyTest {
     @Test
     fun concurrentReads_acrossMultipleThreadsReturnExactSlices() {
         val ep = endpoint(ServerProtocol.HTTP)
-        val callback = RemoteRangeProxyCallback(ep, "big.bin", "HTTP", client, payloadSize.toLong())
+        val callback = RemoteRangeProxyCallback(
+            endpoint = ep,
+            relativePath = "big.bin",
+            rootDisplayName = "HTTP — Loopback",
+            httpClient = client,
+            initialKnownSize = payloadSize.toLong(),
+            useOpenEndedStreaming = false,
+        )
         val threadCount = 8
         val pool = Executors.newFixedThreadPool(threadCount)
         val startGate = CountDownLatch(1)

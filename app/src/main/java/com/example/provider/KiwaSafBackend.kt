@@ -37,12 +37,41 @@ data class ActiveSafServer(
  * Coordinates KiwaSync's existing [LocalServerManager] and [LocalServerRepository]
  * with [SafHttpRangeClient] so [KiwaDocumentsProvider] reuses active HTTP/WebDAV
  * servers directly without duplicating the rclone engine or creating extra services.
+ *
+ * Includes a short-TTL (15 s), bounded, positive-only file metadata cache so that
+ * `queryDocument()` followed immediately by `openDocument()` reuses the exact file
+ * size without a redundant `HEAD`/`PROPFIND` round-trip. Errors, unknown (`-1`) sizes,
+ * and empty directory listings are NEVER cached.
  */
 class KiwaSafBackend(
     private val serverRepository: LocalServerRepository,
     private val serverManager: LocalServerManager,
     private val httpClient: SafHttpRangeClient = SafHttpRangeClient(),
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val diagnostics: (SafDiagnosticEvent) -> Unit = {},
 ) {
+    private val metadataCacheLock = Any()
+    private val fileMetaCache = object : LinkedHashMap<String, CachedEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean =
+            size > MAX_META_CACHE_ENTRIES
+    }
+
+    private data class CachedEntry(
+        val entry: SafRemoteEntry,
+        val expiresAtMs: Long,
+        val startedAtMs: Long?,
+    )
+
+    fun invalidateCacheForServer(serverKey: String? = null) {
+        synchronized(metadataCacheLock) {
+            if (serverKey == null) {
+                fileMetaCache.clear()
+            } else {
+                val prefix = "$serverKey|"
+                fileMetaCache.keys.removeAll { it.startsWith(prefix) }
+            }
+        }
+    }
 
     fun listActiveRoots(): List<SafRootInfo> {
         val runtimes = serverManager.runtimeStates.value
@@ -66,12 +95,16 @@ class KiwaSafBackend(
     fun resolveActiveServer(serverKey: String): ActiveSafServer {
         val allServers = runBlocking { serverRepository.getAllServers() }
         val cfg = allServers.firstOrNull { SafDocumentId.serverKeyFor(it) == serverKey }
-            ?: throw FileNotFoundException("El servidor ya no existe o fue eliminado permanentemente.")
+            ?: run {
+                invalidateCacheForServer(serverKey)
+                throw FileNotFoundException("El servidor ya no existe o fue eliminado permanentemente.")
+            }
         if (!isSafCompatibleProtocol(cfg.protocol)) {
             throw FileNotFoundException("El servidor '${cfg.name}' (${cfg.protocol.displayName}) no se publica como sistema de archivos en SAF.")
         }
         val rt = serverManager.runtimeStates.value[cfg.id]
         if (rt == null || rt.state != LocalServerState.RUNNING || rt.boundAddress.isNullOrBlank()) {
+            invalidateCacheForServer(serverKey)
             throw FileNotFoundException("El servidor '${cfg.name}' está detenido. Inícialo en KiwaSync → Red para acceder.")
         }
         return ActiveSafServer(config = cfg, runtime = rt, serverKey = serverKey)
@@ -107,8 +140,12 @@ class KiwaSafBackend(
                 isDir = true,
             )
         }
+        getCachedFileMeta(parsed.serverKey, parsed.relativePath, active.runtime.startedAtMs)?.let { cached ->
+            return cached.toDocumentMeta(parsed.serverKey)
+        }
         val endpoint = resolveEndpoint(active)
         val entry = httpClient.stat(endpoint, parsed.relativePath, rootTitle)
+        putCachedFileMeta(parsed.serverKey, parsed.relativePath, entry, active.runtime.startedAtMs)
         return entry.toDocumentMeta(parsed.serverKey)
     }
 
@@ -117,6 +154,10 @@ class KiwaSafBackend(
         val active = resolveActiveServer(parsed.serverKey)
         val endpoint = resolveEndpoint(active)
         val children = httpClient.listChildren(endpoint, parsed.relativePath)
+        // Warm positive-only file metadata cache for entries that already expose exact size
+        for (child in children) {
+            putCachedFileMeta(parsed.serverKey, child.relativePath, child, active.runtime.startedAtMs)
+        }
         return children.map { it.toDocumentMeta(parsed.serverKey) }
     }
 
@@ -135,7 +176,10 @@ class KiwaSafBackend(
         val active = resolveActiveServer(parsed.serverKey)
         val endpoint = resolveEndpoint(active)
         val rootTitle = SafDocumentId.rootDisplayTitle(active.config)
-        val meta = httpClient.stat(endpoint, parsed.relativePath, rootTitle)
+        val meta = getCachedFileMeta(parsed.serverKey, parsed.relativePath, active.runtime.startedAtMs)
+            ?: httpClient.stat(endpoint, parsed.relativePath, rootTitle).also { fresh ->
+                putCachedFileMeta(parsed.serverKey, parsed.relativePath, fresh, active.runtime.startedAtMs)
+            }
         if (meta.isDir) {
             throw FileNotFoundException("No se puede abrir una carpeta como archivo.")
         }
@@ -145,7 +189,38 @@ class KiwaSafBackend(
             rootDisplayName = rootTitle,
             httpClient = httpClient,
             initialKnownSize = meta.sizeBytes,
+            useOpenEndedStreaming = true,
+            diagnostics = diagnostics,
         )
+    }
+
+    private fun cacheKey(serverKey: String, relativePath: String): String = "$serverKey|$relativePath"
+
+    private fun getCachedFileMeta(serverKey: String, relativePath: String, startedAtMs: Long?): SafRemoteEntry? {
+        val key = cacheKey(serverKey, relativePath)
+        val now = clockMs()
+        synchronized(metadataCacheLock) {
+            val cached = fileMetaCache[key] ?: return null
+            if (now >= cached.expiresAtMs || cached.startedAtMs != startedAtMs) {
+                fileMetaCache.remove(key)
+                return null
+            }
+            return cached.entry
+        }
+    }
+
+    private fun putCachedFileMeta(serverKey: String, relativePath: String, entry: SafRemoteEntry, startedAtMs: Long?) {
+        // Never cache directories, errors, empty listings, or unknown (-1) sizes!
+        if (entry.isDir || entry.sizeBytes < 0L) return
+        val key = cacheKey(serverKey, relativePath)
+        val now = clockMs()
+        synchronized(metadataCacheLock) {
+            fileMetaCache[key] = CachedEntry(
+                entry = entry,
+                expiresAtMs = now + FILE_META_CACHE_TTL_MS,
+                startedAtMs = startedAtMs,
+            )
+        }
     }
 
     private fun parseDocumentIdOrThrow(documentId: String): ParsedSafDocumentId =
@@ -164,6 +239,9 @@ class KiwaSafBackend(
         )
 
     companion object {
+        private const val FILE_META_CACHE_TTL_MS = 15_000L
+        private const val MAX_META_CACHE_ENTRIES = 256
+
         fun isSafCompatibleProtocol(protocol: ServerProtocol): Boolean =
             protocol == ServerProtocol.HTTP || protocol == ServerProtocol.WEBDAV
     }
