@@ -77,6 +77,22 @@ checks = {
         'applicationId = "com.aistudio.kiwasync.kwrcln"' in app_gradle
         and 'KIWA_FISH_PACKAGE = "io.github.leaenojqdo.kiwafish"' in provider
     ),
+    "optimized variant is release-signed, minified, shrunk and non-debuggable": (
+        'create("optimized")' in app_gradle
+        and "isDebuggable = false" in app_gradle
+        and "isMinifyEnabled = true" in app_gradle
+        and "isShrinkResources = true" in app_gradle
+        and 'signingConfig = signingConfigs.getByName("release")' in app_gradle
+    ),
+    "CI builds and publishes exactly one optimized APK": (
+        "./gradlew :app:assembleOptimized -PkiwaArm64Only=true --no-daemon" in workflow
+        and "assembleRelease" not in workflow
+        and "APK_COUNT" in workflow
+        and 'name: kiwasync-arm64-signed-optimized-apk' in workflow
+        and "app/build/outputs/apk/optimized/*.apk" in workflow
+        and "app/build/outputs/apk/release/*.apk" not in workflow
+        and "RELEASE_APKS" not in workflow
+    ),
     "build remains manual-only": (
         "workflow_dispatch:" in workflow
         and "on:\n  push:" not in workflow
