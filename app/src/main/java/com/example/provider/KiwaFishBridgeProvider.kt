@@ -90,6 +90,8 @@ class KiwaFishBridgeProvider : ContentProvider() {
         const val METHOD_LIST_ACTIVE_SERVERS = "listServers"
         const val METHOD_LIST_CHILDREN = "listChildren"
         const val METHOD_STAT_ENTRY = "statEntry"
+        const val METHOD_GET_ENDPOINT = "getEndpoint"
+        const val KEY_ENDPOINT_JSON = "endpoint_json"
         const val KEY_SERVERS_JSON = "servers_json"
         const val KEY_ENTRIES_JSON = "entries_json"
         const val KEY_ENTRY_JSON = "entry_json"
