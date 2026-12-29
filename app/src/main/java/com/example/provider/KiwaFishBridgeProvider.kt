@@ -8,7 +8,6 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.Process
 import com.example.KiwaSyncApplication
-import com.example.core.serve.ServerProtocol
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,24 +31,16 @@ class KiwaFishBridgeProvider : ContentProvider() {
         return when (method) {
             METHOD_LIST_ACTIVE_SERVERS -> {
                 val result = JSONArray()
-                for (root in backend.listActiveRoots()) {
-                    if (root.protocol != ServerProtocol.HTTP && root.protocol != ServerProtocol.WEBDAV) continue
-                    try {
-                        val active = backend.resolveActiveServer(root.serverKey)
-                        val endpoint = backend.resolveEndpoint(active)
-                        val host = endpoint.baseHttpUrl.host
-                        if (host != "127.0.0.1" && host != "::1") continue
-                        result.put(
-                            JSONObject()
-                                .put("id", root.serverKey)
-                                .put("name", root.title)
-                                .put("protocol", root.protocol.rcloneType)
-                                .put("baseUrl", endpoint.baseHttpUrl.toString())
-                                .put("authorization", endpoint.authHeaderValue ?: JSONObject.NULL),
-                        )
-                    } catch (_: Exception) {
-                        // Keep healthy servers visible; never expose remote details or secrets.
-                    }
+                for (server in backend.listKiwaFishRemoteServers()) {
+                    result.put(
+                        JSONObject()
+                            .put("id", server.id)
+                            .put("name", server.name)
+                            .put("protocol", server.protocol)
+                            .put("active", server.active)
+                            .put("baseUrl", server.baseUrl ?: JSONObject.NULL)
+                            .put("authorization", server.authorization ?: JSONObject.NULL),
+                    )
                 }
                 Bundle().apply { putString(KEY_SERVERS_JSON, result.toString()) }
             }
