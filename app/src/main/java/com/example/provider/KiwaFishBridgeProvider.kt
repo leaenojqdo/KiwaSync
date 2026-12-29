@@ -46,10 +46,17 @@ class KiwaFishBridgeProvider : ContentProvider() {
             METHOD_LIST_CHILDREN -> {
                 val serverId = argsBundle.getString(KEY_SERVER_ID).orEmpty()
                 val relativePath = argsBundle.getString(KEY_RELATIVE_PATH).orEmpty()
+                val offset = argsBundle.getInt(KEY_OFFSET, 0).coerceAtLeast(0)
+                val limit = argsBundle.getInt(KEY_LIMIT, DEFAULT_PAGE_SIZE).coerceIn(1, MAX_PAGE_SIZE)
                 val entries = backend.listRemoteChildren(serverId, relativePath)
+                val page = entries.drop(offset).take(limit)
                 val result = JSONArray()
-                entries.forEach { entry -> result.put(entryToJson(entry)) }
-                Bundle().apply { putString(KEY_ENTRIES_JSON, result.toString()) }
+                page.forEach { entry -> result.put(entryToJson(entry)) }
+                Bundle().apply {
+                    putString(KEY_ENTRIES_JSON, result.toString())
+                    putBoolean(KEY_HAS_MORE, offset + page.size < entries.size)
+                    putInt(KEY_NEXT_OFFSET, offset + page.size)
+                }
             }
             METHOD_STAT_ENTRY -> {
                 val serverId = argsBundle.getString(KEY_SERVER_ID).orEmpty()
@@ -109,6 +116,12 @@ class KiwaFishBridgeProvider : ContentProvider() {
         const val KEY_ENTRY_JSON = "entry_json"
         const val KEY_SERVER_ID = "server_id"
         const val KEY_RELATIVE_PATH = "relative_path"
+        const val KEY_OFFSET = "offset"
+        const val KEY_LIMIT = "limit"
+        const val KEY_HAS_MORE = "has_more"
+        const val KEY_NEXT_OFFSET = "next_offset"
+        private const val DEFAULT_PAGE_SIZE = 200
+        private const val MAX_PAGE_SIZE = 250
         private const val KIWA_FISH_PACKAGE = "io.github.leaenojqdo.kiwafish"
     }
 }
