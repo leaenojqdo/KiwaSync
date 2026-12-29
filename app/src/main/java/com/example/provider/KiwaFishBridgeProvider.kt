@@ -24,39 +24,61 @@ class KiwaFishBridgeProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         enforceKiwaFishCaller()
-        if (method != METHOD_LIST_ACTIVE_SERVERS) {
-            throw IllegalArgumentException("Método IPC no compatible.")
-        }
-
         val app = context?.applicationContext as? KiwaSyncApplication
             ?: throw IllegalStateException("KiwaSync todavía no está inicializado.")
         val backend = app.container.safDocumentBackend
-        val result = JSONArray()
+        val extras = extras ?: Bundle()
 
-        for (root in backend.listActiveRoots()) {
-            if (root.protocol != ServerProtocol.HTTP && root.protocol != ServerProtocol.WEBDAV) continue
-            try {
-                val active = backend.resolveActiveServer(root.serverKey)
-                val endpoint = backend.resolveEndpoint(active)
-                val host = endpoint.baseHttpUrl.host
-                if (host != "127.0.0.1" && host != "::1") continue
-
-                result.put(
-                    JSONObject()
-                        .put("id", root.serverKey)
-                        .put("name", root.title)
-                        .put("protocol", root.protocol.rcloneType)
-                        .put("baseUrl", endpoint.baseHttpUrl.toString())
-                        .put("authorization", endpoint.authHeaderValue ?: JSONObject.NULL),
-                )
-            } catch (_: Exception) {
-                // One stopped/reconfigured server must not hide other healthy endpoints.
-                // Intentionally do not expose exception text: it may contain remote details.
+        return when (method) {
+            METHOD_LIST_ACTIVE_SERVERS -> {
+                val result = JSONArray()
+                for (root in backend.listActiveRoots()) {
+                    if (root.protocol != ServerProtocol.HTTP && root.protocol != ServerProtocol.WEBDAV) continue
+                    try {
+                        val active = backend.resolveActiveServer(root.serverKey)
+                        val endpoint = backend.resolveEndpoint(active)
+                        val host = endpoint.baseHttpUrl.host
+                        if (host != "127.0.0.1" && host != "::1") continue
+                        result.put(
+                            JSONObject()
+                                .put("id", root.serverKey)
+                                .put("name", root.title)
+                                .put("protocol", root.protocol.rcloneType)
+                                .put("baseUrl", endpoint.baseHttpUrl.toString())
+                                .put("authorization", endpoint.authHeaderValue ?: JSONObject.NULL),
+                        )
+                    } catch (_: Exception) {
+                        // Keep healthy servers visible; never expose remote details or secrets.
+                    }
+                }
+                Bundle().apply { putString(KEY_SERVERS_JSON, result.toString()) }
             }
+            METHOD_LIST_CHILDREN -> {
+                val serverId = extras.getString(KEY_SERVER_ID).orEmpty()
+                val relativePath = extras.getString(KEY_RELATIVE_PATH).orEmpty()
+                val entries = backend.listRemoteChildren(serverId, relativePath)
+                val result = JSONArray()
+                entries.forEach { entry -> result.put(entryToJson(entry)) }
+                Bundle().apply { putString(KEY_ENTRIES_JSON, result.toString()) }
+            }
+            METHOD_STAT_ENTRY -> {
+                val serverId = extras.getString(KEY_SERVER_ID).orEmpty()
+                val relativePath = extras.getString(KEY_RELATIVE_PATH).orEmpty()
+                val entry = backend.statRemoteEntry(serverId, relativePath)
+                Bundle().apply { putString(KEY_ENTRY_JSON, entryToJson(entry).toString()) }
+            }
+            else -> throw IllegalArgumentException("Método IPC no compatible.")
         }
-
-        return Bundle().apply { putString(KEY_SERVERS_JSON, result.toString()) }
     }
+
+    private fun entryToJson(entry: SafRemoteEntry): JSONObject =
+        JSONObject()
+            .put("name", entry.name)
+            .put("relativePath", entry.relativePath)
+            .put("isDirectory", entry.isDir)
+            .put("size", entry.sizeBytes)
+            .put("lastModified", entry.lastModifiedMs)
+            .put("mimeType", entry.mimeType)
 
     private fun enforceKiwaFishCaller() {
         val ctx = context ?: throw IllegalStateException("Provider sin contexto.")
@@ -77,7 +99,13 @@ class KiwaFishBridgeProvider : ContentProvider() {
     companion object {
         const val AUTHORITY = "com.aistudio.kiwasync.kwrcln.kiwafish"
         const val METHOD_LIST_ACTIVE_SERVERS = "listActiveServers"
+        const val METHOD_LIST_CHILDREN = "listChildren"
+        const val METHOD_STAT_ENTRY = "statEntry"
         const val KEY_SERVERS_JSON = "servers_json"
+        const val KEY_ENTRIES_JSON = "entries_json"
+        const val KEY_ENTRY_JSON = "entry_json"
+        const val KEY_SERVER_ID = "server_id"
+        const val KEY_RELATIVE_PATH = "relative_path"
         private const val KIWA_FISH_PACKAGE = "io.github.leaenojqdo.kiwafish"
     }
 }
