@@ -87,7 +87,7 @@ class KiwaFishBridgeProvider : ContentProvider() {
 
     companion object {
         const val AUTHORITY = "com.aistudio.kiwasync.kwrcln.kiwafish"
-        const val METHOD_LIST_ACTIVE_SERVERS = "listActiveServers"
+        const val METHOD_LIST_ACTIVE_SERVERS = "listServers"
         const val METHOD_LIST_CHILDREN = "listChildren"
         const val METHOD_STAT_ENTRY = "statEntry"
         const val KEY_SERVERS_JSON = "servers_json"
