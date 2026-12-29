@@ -145,21 +145,36 @@ class KiwaSafBackend(
             if (!isSafCompatibleProtocol(config.protocol)) return@mapNotNull null
             val key = SafDocumentId.serverKeyFor(config)
             val runtime = runtimes[config.id]
-            val activeRuntime = runtime?.takeIf {
-                it.state == LocalServerState.RUNNING && !it.boundAddress.isNullOrBlank()
-            }
-            val endpoint = activeRuntime?.let {
-                runCatching { resolveEndpoint(ActiveSafServer(config, it, key)) }.getOrNull()
-            }
+            val active = runtime != null &&
+                runtime.state == LocalServerState.RUNNING &&
+                !runtime.boundAddress.isNullOrBlank()
             KiwaFishRemoteServer(
                 id = key,
                 name = SafDocumentId.rootDisplayTitle(config),
                 protocol = config.protocol.rcloneType,
-                active = activeRuntime != null && endpoint != null,
-                baseUrl = endpoint?.baseHttpUrl?.toString(),
-                authorization = endpoint?.authHeaderValue,
+                active = active,
+                baseUrl = null,
+                authorization = null,
             )
         }
+    }
+
+    /** Returns one active server's loopback endpoint only when KiwaFish opens its media. */
+    fun resolveKiwaFishEndpoint(serverKey: String): KiwaFishRemoteServer {
+        val active = resolveRemoteActiveServer(serverKey)
+        val endpoint = resolveEndpoint(active)
+        val host = endpoint.baseHttpUrl.host
+        if (host != "127.0.0.1" && host != "::1") {
+            throw IOException("El endpoint rclone no está limitado a loopback.")
+        }
+        return KiwaFishRemoteServer(
+            id = serverKey,
+            name = SafDocumentId.rootDisplayTitle(active.config),
+            protocol = active.config.protocol.rcloneType,
+            active = true,
+            baseUrl = endpoint.baseHttpUrl.toString(),
+            authorization = endpoint.authHeaderValue,
+        )
     }
 
     private fun resolveRemoteActiveServer(serverKey: String): ActiveSafServer {
