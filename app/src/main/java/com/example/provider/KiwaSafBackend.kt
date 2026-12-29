@@ -147,7 +147,7 @@ class KiwaSafBackend(
             val runtime = runtimes[config.id]
             val active = runtime?.state == LocalServerState.RUNNING && !runtime.boundAddress.isNullOrBlank()
             val endpoint = if (active) {
-                resolveEndpoint(ActiveSafServer(config, runtime!!, key))
+                runCatching { resolveEndpoint(ActiveSafServer(config, runtime!!, key)) }.getOrNull()
             } else {
                 null
             }
@@ -155,7 +155,7 @@ class KiwaSafBackend(
                 id = key,
                 name = SafDocumentId.rootDisplayTitle(config),
                 protocol = config.protocol.rcloneType,
-                active = active,
+                active = active && endpoint != null,
                 baseUrl = endpoint?.baseHttpUrl?.toString(),
                 authorization = endpoint?.authHeaderValue,
             )
