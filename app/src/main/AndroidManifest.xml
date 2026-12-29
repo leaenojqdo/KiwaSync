@@ -54,6 +54,12 @@
         </provider>
 
         <provider
+            android:name=".provider.KiwaFishBridgeProvider"
+            android:authorities="com.aistudio.kiwasync.kwrcln.kiwafish"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+
+        <provider
             android:name=".provider.KiwaDocumentsProvider"
             android:authorities="${applicationId}.documents"
             android:exported="true"
