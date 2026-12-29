@@ -147,7 +147,11 @@ class KiwaSafBackend(
             val runtime = runtimes[config.id]
             val active = runtime != null &&
                 runtime.state == LocalServerState.RUNNING &&
-                !runtime.boundAddress.isNullOrBlank()
+                !runtime.boundAddress.isNullOrBlank() &&
+                runCatching {
+                    val host = SafHttpRangeClient.parseBoundHostAndPort(runtime.boundAddress!!, config.port).first
+                    host in setOf("", "0.0.0.0", "::", "127.0.0.1", "::1")
+                }.getOrDefault(false)
             KiwaFishRemoteServer(
                 id = key,
                 name = SafDocumentId.rootDisplayTitle(config),
