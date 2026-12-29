@@ -27,7 +27,7 @@ class KiwaFishBridgeProvider : ContentProvider() {
         val app = context?.applicationContext as? KiwaSyncApplication
             ?: throw IllegalStateException("KiwaSync todavía no está inicializado.")
         val backend = app.container.safDocumentBackend
-        val extras = extras ?: Bundle()
+        val argsBundle = extras ?: Bundle()
 
         return when (method) {
             METHOD_LIST_ACTIVE_SERVERS -> {
@@ -54,8 +54,8 @@ class KiwaFishBridgeProvider : ContentProvider() {
                 Bundle().apply { putString(KEY_SERVERS_JSON, result.toString()) }
             }
             METHOD_LIST_CHILDREN -> {
-                val serverId = extras.getString(KEY_SERVER_ID).orEmpty()
-                val relativePath = extras.getString(KEY_RELATIVE_PATH).orEmpty()
+                val serverId = argsBundle.getString(KEY_SERVER_ID).orEmpty()
+                val relativePath = argsBundle.getString(KEY_RELATIVE_PATH).orEmpty()
                 val entries = backend.listRemoteChildren(serverId, relativePath)
                 val result = JSONArray()
                 entries.forEach { entry -> result.put(entryToJson(entry)) }
