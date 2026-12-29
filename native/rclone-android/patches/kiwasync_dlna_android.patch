@@ -1,7 +1,7 @@
 diff --git a/cmd/serve/dlna/dlna.go b/cmd/serve/dlna/dlna.go
 --- a/cmd/serve/dlna/dlna.go
 +++ b/cmd/serve/dlna/dlna.go
-@@ -48,6 +48,22 @@ var OptionsInfo = fs.Options{{
+@@ -48,5 +48,21 @@ var OptionsInfo = fs.Options{{
  	Name:    "interface",
  	Default: []string{},
  	Help:    "The interface to use for SSDP (repeat as necessary)",
@@ -23,7 +23,7 @@ diff --git a/cmd/serve/dlna/dlna.go b/cmd/serve/dlna/dlna.go
 +	Help:    "Android interface IPv4 prefix length supplied by KiwaSync",
  }, {
  	Name:    "announce_interval",
-@@ -63,6 +79,10 @@ type Options struct {
+@@ -63,4 +79,8 @@ type Options struct {
  	LogTrace         bool        `config:"log_trace"`
  	InterfaceNames   []string    `config:"interface"`
 +	InterfaceIndex   int         `config:"interface_index"`
@@ -32,12 +32,12 @@ diff --git a/cmd/serve/dlna/dlna.go b/cmd/serve/dlna/dlna.go
 +	InterfacePrefixLength int    `config:"interface_prefix_length"`
  	AnnounceInterval fs.Duration `config:"announce_interval"`
  }
-@@ -158,6 +178,7 @@ type server struct {
+@@ -158,3 +178,4 @@ type server struct {
  	Interfaces []net.Interface
 +	InterfaceAddrs func(net.Interface) ([]net.Addr, error)
  
  	HTTPConn       net.Listener
-@@ -170,16 +191,20 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
+@@ -170,8 +191,11 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
  	}
  	interfaces := make([]net.Interface, 0, len(opt.InterfaceNames))
 +	interfaceAddrs, err := makeInterfaceAddrs(opt)
@@ -51,13 +51,13 @@ diff --git a/cmd/serve/dlna/dlna.go b/cmd/serve/dlna/dlna.go
  		if err != nil {
  			return nil, fmt.Errorf("failed to resolve interface name '%s': %w", interfaceName, err)
  		}
-@@ -213,6 +238,7 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
+@@ -213,4 +237,5 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
  		FriendlyName:     friendlyName,
  		RootDeviceUUID:   makeDeviceUUID(friendlyName),
  		Interfaces:       interfaces,
 +		InterfaceAddrs:   interfaceAddrs,
  		waitChan:         make(chan struct{}),
-@@ -244,6 +270,59 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
+@@ -244,5 +269,47 @@ func newServer(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options) (*server, error) {
  	return s, nil
  }
  
@@ -105,7 +105,7 @@ diff --git a/cmd/serve/dlna/dlna.go b/cmd/serve/dlna/dlna.go
 +
  // UPnPService is the interface for the SOAP service.
  type UPnPService interface {
-@@ -530,10 +615,16 @@ func (s *server) ssdpInterface(intf net.Interface) {
+@@ -530,4 +597,9 @@ func (s *server) ssdpInterface(intf net.Interface) {
 -	_, err := intf.Addrs()
 -	if err != nil {
 -		panic(err)
@@ -118,7 +118,7 @@ diff --git a/cmd/serve/dlna/dlna.go b/cmd/serve/dlna/dlna.go
 +		fs.Errorf(s, "Could not read interface addresses on %s: %v", intf.Name, err)
 +		return
  	}
-@@ -550,6 +641,7 @@ func (s *server) ssdpInterface(intf net.Interface) {
+@@ -550,2 +622,3 @@ func (s *server) ssdpInterface(intf net.Interface) {
  		Interface:  intf,
 +		InterfaceAddrs: s.InterfaceAddrs,
  		AddrString: ssdp.AddrString,
@@ -126,7 +126,7 @@ diff --git a/cmd/serve/dlna/kiwasync_android_test.go b/cmd/serve/dlna/kiwasync_a
 new file mode 100644
 --- /dev/null
 +++ b/cmd/serve/dlna/kiwasync_android_test.go
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,37 @@
 +package dlna
 +
 +import (

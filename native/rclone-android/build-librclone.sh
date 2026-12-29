@@ -108,6 +108,7 @@ if [[ ! -s "${DLNA_PATCH}" ]]; then echo "ERROR: Falta ${DLNA_PATCH}" >&2; exit 
   go mod download github.com/anacrolix/dms
   git apply --check "${DLNA_PATCH}"
   git apply "${DLNA_PATCH}"
+  gofmt -w cmd/serve/dlna/dlna.go cmd/serve/dlna/kiwasync_android_test.go
   go test ./cmd/serve/dlna
 )
 
