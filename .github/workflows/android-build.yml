@@ -1,18 +1,8 @@
 name: KiwaSync Android Build
 
 on:
-  push:
-    branches: [ main ]
-    tags: [ "v*" ]
-  pull_request:
-    branches: [ main ]
   workflow_dispatch:
     inputs:
-      publish_release:
-        description: "Publicar GitHub Release con los artefactos generados"
-        type: boolean
-        default: false
-
 permissions:
   contents: write
 
