@@ -205,7 +205,7 @@ jobs:
             echo "KEY_ALIAS=$KEY_ALIAS"
           } >> "$GITHUB_ENV"
 
-      - name: Compilar APK optimizado y Release con firma permanente
+      - name: Compilar APK único optimizado con firma permanente
         run: |
           set -euo pipefail
           test -s app/libs/librclone.aar
