@@ -39,6 +39,12 @@ checks = {
         and "METHOD_GET_ENDPOINT" in provider
         and "backend.resolveKiwaFishEndpoint(serverId)" in provider
     ),
+    "server discovery never resolves or exports credentials": (
+        "fun listKiwaFishRemoteServers()" in backend
+        and "authorization = null" in backend
+        and "resolveEndpoint(" not in backend.split("fun listKiwaFishRemoteServers()", 1)[1].split("fun resolveKiwaFishEndpoint(", 1)[0]
+        and ".put(\"authorization\", server.authorization ?: JSONObject.NULL)" in provider
+    ),
     "credentials are resolved only for a single active server": (
         "fun resolveKiwaFishEndpoint(serverKey: String)" in backend
         and "resolveRemoteActiveServer(serverKey)" in backend
