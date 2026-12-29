@@ -72,4 +72,7 @@
 
     </application>
 
+    <queries>
+        <package android:name="io.github.leaenojqdo.kiwafish" />
+    </queries>
 </manifest>
