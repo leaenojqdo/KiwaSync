@@ -150,7 +150,7 @@ jobs:
           retention-days: 14
 
   build-apk:
-    name: Compilar APK Debug y Release
+    name: Compilar un único APK optimizado y firmado
     runs-on: ubuntu-24.04
     needs: [ build-librclone, test-android ]
     steps:
@@ -210,51 +210,43 @@ jobs:
           set -euo pipefail
           test -s app/libs/librclone.aar
           chmod +x gradlew
-          ./gradlew :app:assembleOptimized :app:assembleRelease -PkiwaArm64Only=true --no-daemon
-          OPTIMIZED_APK="$(find app/build/outputs/apk/optimized -maxdepth 1 -name '*.apk' -print -quit)"
-          RELEASE_APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
-          test -s "$OPTIMIZED_APK"
-          test -s "$RELEASE_APK"
-          EXPECTED_CERT=""
-          for APK in "$OPTIMIZED_APK" "$RELEASE_APK"; do
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
-            CERT_SHA="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
-            test -n "$CERT_SHA"
-            if [[ -z "$EXPECTED_CERT" ]]; then
-              EXPECTED_CERT="$CERT_SHA"
-            elif [[ "$CERT_SHA" != "$EXPECTED_CERT" ]]; then
-              echo "ERROR: Los APK no comparten el mismo certificado de firma." >&2
-              exit 1
-            fi
-            unzip -l "$APK" | grep -E "lib/arm64-v8a/libgojni\.so$"
-          done
-          echo "Certificado SHA-256 verificado para ambos APK: $EXPECTED_CERT"
+          ./gradlew :app:assembleOptimized -PkiwaArm64Only=true --no-daemon
+          APK="$(find app/build/outputs/apk/optimized -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$APK"
+          test -s "$APK"
+          APK_COUNT="$(find app/build/outputs/apk -type f -name '*.apk' | wc -l)"
+          if [[ "$APK_COUNT" -ne 1 ]]; then
+            echo "ERROR: Se esperaba exactamente un APK, se encontraron ${APK_COUNT}." >&2
+            find app/build/outputs/apk -type f -name '*.apk' -print >&2
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          CERT_SHA="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+          test -n "$CERT_SHA"
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/libgojni\.so$"
+          echo "Único APK optimizado y firmado con SHA-256 de certificado: $CERT_SHA"
 
-      - name: Subir APK Release firmado
+      - name: Subir único APK optimizado y firmado
         uses: actions/upload-artifact@v6
         with:
-          name: kiwasync-release-apks
+          name: kiwasync-arm64-signed-optimized-apk
           if-no-files-found: error
           retention-days: 90
           path: |
             app/build/outputs/apk/optimized/*.apk
-            app/build/outputs/apk/release/*.apk
             app/libs/librclone-meta.json
       - name: Preparar archivos descargables de la Release
         run: |
           set -euo pipefail
           mkdir -p release-assets
           shopt -s nullglob
-          OPTIMIZED_APKS=(app/build/outputs/apk/optimized/*.apk)
-          RELEASE_APKS=(app/build/outputs/apk/release/*.apk)
-          if (( ${#OPTIMIZED_APKS[@]} == 0 )); then
-            echo "ERROR: No se generó el APK optimizado; no se publicará una Release vacía." >&2
+          APK_FILES=(app/build/outputs/apk/optimized/*.apk)
+          if (( ${#APK_FILES[@]} != 1 )); then
+            echo "ERROR: Se esperaba exactamente un APK optimizado y firmado; encontrados: ${#APK_FILES[@]}." >&2
+            printf '%s\\n' "${APK_FILES[@]}" >&2
             exit 1
           fi
-          cp "${OPTIMIZED_APKS[0]}" "release-assets/KiwaSync-${GITHUB_RUN_NUMBER}-optimized.apk"
-          if (( ${#RELEASE_APKS[@]} > 0 )); then
-            cp "${RELEASE_APKS[0]}" "release-assets/KiwaSync-${GITHUB_RUN_NUMBER}-release.apk"
-          fi
+          cp "${APK_FILES[0]}" "release-assets/KiwaSync-${GITHUB_RUN_NUMBER}-arm64-signed-optimized.apk"
           cp app/libs/librclone.aar release-assets/
           cp app/libs/librclone.aar.sha256 release-assets/
           cp app/libs/librclone-meta.json release-assets/
@@ -273,7 +265,7 @@ jobs:
             - Commit: ${{ github.sha }}
             - rclone: ${{ needs.build-librclone.outputs.rclone_version }}
 
-            Los APK están adjuntos a esta Release. Los APK optimizado y Release se firman con la identidad permanente de KiwaSync y se verifican antes de publicarse.
+            Los APK están adjuntos a esta Release. Se publica un único APK ARM64: variante optimizada (R8 + resource shrinking), no depurable y firmada con la identidad permanente de KiwaSync.
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
