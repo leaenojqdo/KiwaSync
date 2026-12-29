@@ -145,17 +145,17 @@ class KiwaSafBackend(
             if (!isSafCompatibleProtocol(config.protocol)) return@mapNotNull null
             val key = SafDocumentId.serverKeyFor(config)
             val runtime = runtimes[config.id]
-            val active = runtime?.state == LocalServerState.RUNNING && !runtime.boundAddress.isNullOrBlank()
-            val endpoint = if (active) {
-                runCatching { resolveEndpoint(ActiveSafServer(config, runtime!!, key)) }.getOrNull()
-            } else {
-                null
+            val activeRuntime = runtime?.takeIf {
+                it.state == LocalServerState.RUNNING && !it.boundAddress.isNullOrBlank()
+            }
+            val endpoint = activeRuntime?.let {
+                runCatching { resolveEndpoint(ActiveSafServer(config, it, key)) }.getOrNull()
             }
             KiwaFishRemoteServer(
                 id = key,
                 name = SafDocumentId.rootDisplayTitle(config),
                 protocol = config.protocol.rcloneType,
-                active = active && endpoint != null,
+                active = activeRuntime != null && endpoint != null,
                 baseUrl = endpoint?.baseHttpUrl?.toString(),
                 authorization = endpoint?.authHeaderValue,
             )
@@ -170,7 +170,7 @@ class KiwaSafBackend(
             throw FileNotFoundException("El servidor remoto ya no ofrece HTTP/WebDAV.")
         }
         val runtime = serverManager.runtimeStates.value[config.id]
-        if (runtime?.state != LocalServerState.RUNNING || runtime.boundAddress.isNullOrBlank()) {
+        if (runtime == null || runtime.state != LocalServerState.RUNNING || runtime.boundAddress.isNullOrBlank()) {
             throw IOException("El servidor remoto está detenido o no disponible en KiwaSync.")
         }
         return ActiveSafServer(config, runtime, serverKey)
