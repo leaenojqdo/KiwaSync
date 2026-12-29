@@ -7,6 +7,7 @@ import com.example.core.serve.LocalServerRuntimeInfo
 import com.example.core.serve.LocalServerState
 import com.example.core.serve.ServerProtocol
 import java.io.FileNotFoundException
+import java.io.IOException
 import kotlinx.coroutines.runBlocking
 
 data class SafRootInfo(
@@ -43,6 +44,15 @@ data class ActiveSafServer(
  * size without a redundant `HEAD`/`PROPFIND` round-trip. Errors, unknown (`-1`) sizes,
  * and empty directory listings are NEVER cached.
  */
+data class KiwaFishRemoteServer(
+    val id: String,
+    val name: String,
+    val protocol: String,
+    val active: Boolean,
+    val baseUrl: String?,
+    val authorization: String?,
+)
+
 class KiwaSafBackend(
     private val serverRepository: LocalServerRepository,
     private val serverManager: LocalServerManager,
@@ -126,16 +136,56 @@ class KiwaSafBackend(
         )
     }
 
+    /** Lists configured HTTP/WebDAV servers, including stopped entries so Jellyfin can
+     * distinguish a temporarily unavailable root from a deleted one. */
+    fun listKiwaFishRemoteServers(): List<KiwaFishRemoteServer> {
+        val configs = runBlocking { serverRepository.getAllServers() }
+        val runtimes = serverManager.runtimeStates.value
+        return configs.mapNotNull { config ->
+            if (!isSafCompatibleProtocol(config.protocol)) return@mapNotNull null
+            val key = SafDocumentId.serverKeyFor(config)
+            val runtime = runtimes[config.id]
+            val active = runtime?.state == LocalServerState.RUNNING && !runtime.boundAddress.isNullOrBlank()
+            val endpoint = if (active) {
+                resolveEndpoint(ActiveSafServer(config, runtime!!, key))
+            } else {
+                null
+            }
+            KiwaFishRemoteServer(
+                id = key,
+                name = SafDocumentId.rootDisplayTitle(config),
+                protocol = config.protocol.rcloneType,
+                active = active,
+                baseUrl = endpoint?.baseHttpUrl?.toString(),
+                authorization = endpoint?.authHeaderValue,
+            )
+        }
+    }
+
+    private fun resolveRemoteActiveServer(serverKey: String): ActiveSafServer {
+        val configs = runBlocking { serverRepository.getAllServers() }
+        val config = configs.firstOrNull { SafDocumentId.serverKeyFor(it) == serverKey }
+            ?: throw FileNotFoundException("El servidor remoto ya no existe en KiwaSync.")
+        if (!isSafCompatibleProtocol(config.protocol)) {
+            throw FileNotFoundException("El servidor remoto ya no ofrece HTTP/WebDAV.")
+        }
+        val runtime = serverManager.runtimeStates.value[config.id]
+        if (runtime?.state != LocalServerState.RUNNING || runtime.boundAddress.isNullOrBlank()) {
+            throw IOException("El servidor remoto está detenido o no disponible en KiwaSync.")
+        }
+        return ActiveSafServer(config, runtime, serverKey)
+    }
+
     /** Read-only metadata API for the authenticated KiwaFish IPC bridge. */
     fun listRemoteChildren(serverKey: String, relativePath: String): List<SafRemoteEntry> {
-        val active = resolveActiveServer(serverKey)
+        val active = resolveRemoteActiveServer(serverKey)
         val normalized = SafDocumentId.normalizeAndValidatePath(relativePath)
         return httpClient.listChildren(resolveEndpoint(active), normalized)
     }
 
     /** Read-only metadata API for the authenticated KiwaFish IPC bridge. */
     fun statRemoteEntry(serverKey: String, relativePath: String): SafRemoteEntry {
-        val active = resolveActiveServer(serverKey)
+        val active = resolveRemoteActiveServer(serverKey)
         val normalized = SafDocumentId.normalizeAndValidatePath(relativePath)
         return httpClient.stat(
             endpoint = resolveEndpoint(active),
