@@ -126,6 +126,24 @@ class KiwaSafBackend(
         )
     }
 
+    /** Read-only metadata API for the authenticated KiwaFish IPC bridge. */
+    fun listRemoteChildren(serverKey: String, relativePath: String): List<SafRemoteEntry> {
+        val active = resolveActiveServer(serverKey)
+        val normalized = SafDocumentId.normalizeAndValidatePath(relativePath)
+        return httpClient.listChildren(resolveEndpoint(active), normalized)
+    }
+
+    /** Read-only metadata API for the authenticated KiwaFish IPC bridge. */
+    fun statRemoteEntry(serverKey: String, relativePath: String): SafRemoteEntry {
+        val active = resolveActiveServer(serverKey)
+        val normalized = SafDocumentId.normalizeAndValidatePath(relativePath)
+        return httpClient.stat(
+            endpoint = resolveEndpoint(active),
+            relativePath = normalized,
+            rootDisplayName = SafDocumentId.rootDisplayTitle(active.config),
+        )
+    }
+
     fun queryDocument(documentId: String): SafDocumentMeta {
         val parsed = parseDocumentIdOrThrow(documentId)
         val active = resolveActiveServer(parsed.serverKey)
