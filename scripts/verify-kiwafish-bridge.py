@@ -37,6 +37,10 @@ checks = {
         "backend.listKiwaFishRemoteServers()" in provider
         and "METHOD_LIST_SERVERS" in provider
         and "METHOD_GET_ENDPOINT" in provider
+        and "KEY_OFFSET" in provider
+        and "KEY_LIMIT" in provider
+        and "MAX_PAGE_SIZE = 250" in provider
+        and "putBoolean(KEY_HAS_MORE" in provider
         and "backend.resolveKiwaFishEndpoint(serverId)" in provider
     ),
     "server discovery never resolves or exports credentials": (
