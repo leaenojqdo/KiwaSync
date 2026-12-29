@@ -75,7 +75,7 @@ android {
       signingConfig = signingConfigs.getByName("debugConfig")
     }
     create("optimized") {
-      // CI distribution variant: same debug signing key, but non-debuggable so R8 can
+      // CI distribution variant: persistent release signing key; non-debuggable so R8 can
       // actually optimize and shrink the APK.
       initWith(getByName("debug"))
       isDebuggable = false
