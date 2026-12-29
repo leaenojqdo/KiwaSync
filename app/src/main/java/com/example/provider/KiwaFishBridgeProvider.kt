@@ -28,7 +28,7 @@ class KiwaFishBridgeProvider : ContentProvider() {
         val argsBundle = extras ?: Bundle()
 
         return when (method) {
-            METHOD_LIST_ACTIVE_SERVERS -> {
+            METHOD_LIST_SERVERS -> {
                 val result = JSONArray()
                 for (server in backend.listKiwaFishRemoteServers()) {
                     result.put(
@@ -87,7 +87,7 @@ class KiwaFishBridgeProvider : ContentProvider() {
 
     companion object {
         const val AUTHORITY = "com.aistudio.kiwasync.kwrcln.kiwafish"
-        const val METHOD_LIST_ACTIVE_SERVERS = "listServers"
+        const val METHOD_LIST_SERVERS = "listServers"
         const val METHOD_LIST_CHILDREN = "listChildren"
         const val METHOD_STAT_ENTRY = "statEntry"
         const val METHOD_GET_ENDPOINT = "getEndpoint"
