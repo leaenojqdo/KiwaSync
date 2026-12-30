@@ -147,7 +147,7 @@ class KiwaFishBridgeProvider : ContentProvider() {
         private const val DEFAULT_PAGE_SIZE = 200
         private const val MAX_PAGE_SIZE = 250
         private const val DIRECTORY_CACHE_TTL_MS = 5_000L
-        private const val MAX_CACHED_DIRECTORIES = 64
+        private const val MAX_CACHED_DIRECTORIES = 16
         private const val KIWA_FISH_PACKAGE = "io.github.leaenojqdo.kiwafish"
     }
 }
