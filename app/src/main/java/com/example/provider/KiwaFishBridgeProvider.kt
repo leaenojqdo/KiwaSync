@@ -57,7 +57,7 @@ class KiwaFishBridgeProvider : ContentProvider() {
                 // C# asks for consecutive Binder-sized pages. Reuse one upstream
                 // directory listing across those calls instead of issuing a fresh
                 // WebDAV PROPFIND/HTTP listing for every page.
-                val cacheKey = serverId + "\\u0000" + relativePath
+                val cacheKey = serverId + "\u0000" + relativePath
                 val entries = synchronized(directoryCacheLock) {
                     val now = SystemClock.elapsedRealtime()
                     val cached = directoryCache[cacheKey]
