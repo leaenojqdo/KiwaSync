@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.SystemClock
+import java.util.concurrent.ConcurrentHashMap
 import com.example.KiwaSyncApplication
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,8 +22,7 @@ import org.json.JSONObject
 class KiwaFishBridgeProvider : ContentProvider() {
     private data class CachedDirectory(val fetchedAtMs: Long, val entries: List<SafRemoteEntry>)
 
-    private val directoryCacheLock = Any()
-    private val directoryCache = LinkedHashMap<String, CachedDirectory>()
+    private val directoryCache = ConcurrentHashMap<String, CachedDirectory>()
 
     override fun onCreate(): Boolean = context != null
 
@@ -58,27 +58,20 @@ class KiwaFishBridgeProvider : ContentProvider() {
                 // directory listing across those calls instead of issuing a fresh
                 // WebDAV PROPFIND/HTTP listing for every page.
                 val cacheKey = serverId + "\u0000" + relativePath
-                val entries = synchronized(directoryCacheLock) {
-                    val now = SystemClock.elapsedRealtime()
-                    val cached = directoryCache[cacheKey]
-                    if (cached != null && now - cached.fetchedAtMs <= DIRECTORY_CACHE_TTL_MS) {
-                        cached.entries
-                    } else {
-                        val loaded = backend.listRemoteChildren(serverId, relativePath).toList()
-                        val fetchedAt = SystemClock.elapsedRealtime()
-                        directoryCache[cacheKey] = CachedDirectory(fetchedAt, loaded)
-                        val iterator = directoryCache.entries.iterator()
-                        while (iterator.hasNext()) {
-                            if (fetchedAt - iterator.next().value.fetchedAtMs > DIRECTORY_CACHE_TTL_MS) {
-                                iterator.remove()
-                            }
-                        }
-                        while (directoryCache.size > MAX_CACHED_DIRECTORIES) {
-                            val oldestKey = directoryCache.minByOrNull { it.value.fetchedAtMs }?.key ?: break
-                            directoryCache.remove(oldestKey)
-                        }
-                        loaded
+                val now = SystemClock.elapsedRealtime()
+                val cached = directoryCache[cacheKey]
+                val entries = if (cached != null && now - cached.fetchedAtMs <= DIRECTORY_CACHE_TTL_MS) {
+                    cached.entries
+                } else {
+                    val loaded = backend.listRemoteChildren(serverId, relativePath).toList()
+                    val fetchedAt = SystemClock.elapsedRealtime()
+                    directoryCache[cacheKey] = CachedDirectory(fetchedAt, loaded)
+                    directoryCache.entries.removeAll { fetchedAt - it.value.fetchedAtMs > DIRECTORY_CACHE_TTL_MS }
+                    while (directoryCache.size > MAX_CACHED_DIRECTORIES) {
+                        val oldest = directoryCache.entries.minByOrNull { it.value.fetchedAtMs } ?: break
+                        directoryCache.remove(oldest.key, oldest.value)
                     }
+                    loaded
                 }
                 val page = entries.drop(offset).take(limit)
                 val result = JSONArray()
