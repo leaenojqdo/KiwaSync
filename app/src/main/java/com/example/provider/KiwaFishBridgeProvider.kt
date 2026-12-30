@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.SystemClock
 import com.example.KiwaSyncApplication
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +19,11 @@ import org.json.JSONObject
  * and their transient Authorization headers. No credential is persisted or logged here.
  */
 class KiwaFishBridgeProvider : ContentProvider() {
+    private data class CachedDirectory(val fetchedAtMs: Long, val entries: List<SafRemoteEntry>)
+
+    private val directoryCacheLock = Any()
+    private val directoryCache = LinkedHashMap<String, CachedDirectory>()
+
     override fun onCreate(): Boolean = context != null
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
@@ -48,7 +54,32 @@ class KiwaFishBridgeProvider : ContentProvider() {
                 val relativePath = argsBundle.getString(KEY_RELATIVE_PATH).orEmpty()
                 val offset = argsBundle.getInt(KEY_OFFSET, 0).coerceAtLeast(0)
                 val limit = argsBundle.getInt(KEY_LIMIT, DEFAULT_PAGE_SIZE).coerceIn(1, MAX_PAGE_SIZE)
-                val entries = backend.listRemoteChildren(serverId, relativePath)
+                // C# asks for consecutive Binder-sized pages. Reuse one upstream
+                // directory listing across those calls instead of issuing a fresh
+                // WebDAV PROPFIND/HTTP listing for every page.
+                val cacheKey = serverId + "\\u0000" + relativePath
+                val entries = synchronized(directoryCacheLock) {
+                    val now = SystemClock.elapsedRealtime()
+                    val cached = directoryCache[cacheKey]
+                    if (cached != null && now - cached.fetchedAtMs <= DIRECTORY_CACHE_TTL_MS) {
+                        cached.entries
+                    } else {
+                        val loaded = backend.listRemoteChildren(serverId, relativePath).toList()
+                        val fetchedAt = SystemClock.elapsedRealtime()
+                        directoryCache[cacheKey] = CachedDirectory(fetchedAt, loaded)
+                        val iterator = directoryCache.entries.iterator()
+                        while (iterator.hasNext()) {
+                            if (fetchedAt - iterator.next().value.fetchedAtMs > DIRECTORY_CACHE_TTL_MS) {
+                                iterator.remove()
+                            }
+                        }
+                        while (directoryCache.size > MAX_CACHED_DIRECTORIES) {
+                            val oldestKey = directoryCache.minByOrNull { it.value.fetchedAtMs }?.key ?: break
+                            directoryCache.remove(oldestKey)
+                        }
+                        loaded
+                    }
+                }
                 val page = entries.drop(offset).take(limit)
                 val result = JSONArray()
                 page.forEach { entry -> result.put(entryToJson(entry)) }
@@ -122,6 +153,8 @@ class KiwaFishBridgeProvider : ContentProvider() {
         const val KEY_NEXT_OFFSET = "next_offset"
         private const val DEFAULT_PAGE_SIZE = 200
         private const val MAX_PAGE_SIZE = 250
+        private const val DIRECTORY_CACHE_TTL_MS = 5_000L
+        private const val MAX_CACHED_DIRECTORIES = 64
         private const val KIWA_FISH_PACKAGE = "io.github.leaenojqdo.kiwafish"
     }
 }
