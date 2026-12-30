@@ -42,9 +42,7 @@ class KiwaFishBridgeProvider : ContentProvider() {
                             .put("id", server.id)
                             .put("name", server.name)
                             .put("protocol", server.protocol)
-                            .put("active", server.active)
-                            .put("baseUrl", server.baseUrl ?: JSONObject.NULL)
-                            .put("authorization", server.authorization ?: JSONObject.NULL),
+                            .put("active", server.active),
                     )
                 }
                 Bundle().apply { putString(KEY_SERVERS_JSON, result.toString()) }
