@@ -7,8 +7,8 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.SystemClock
-import java.util.concurrent.ConcurrentHashMap
 import com.example.KiwaSyncApplication
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 
