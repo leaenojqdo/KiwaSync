@@ -64,7 +64,11 @@ class KiwaFishBridgeProvider : ContentProvider() {
                     val loaded = backend.listRemoteChildren(serverId, relativePath).toList()
                     val fetchedAt = SystemClock.elapsedRealtime()
                     directoryCache[cacheKey] = CachedDirectory(fetchedAt, loaded)
-                    directoryCache.entries.removeAll { fetchedAt - it.value.fetchedAtMs > DIRECTORY_CACHE_TTL_MS }
+                    directoryCache.forEach { (key, value) ->
+                        if (fetchedAt - value.fetchedAtMs > DIRECTORY_CACHE_TTL_MS) {
+                            directoryCache.remove(key, value)
+                        }
+                    }
                     while (directoryCache.size > MAX_CACHED_DIRECTORIES) {
                         val oldest = directoryCache.entries.minByOrNull { it.value.fetchedAtMs } ?: break
                         directoryCache.remove(oldest.key, oldest.value)
